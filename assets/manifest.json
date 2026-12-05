@@ -2,10 +2,10 @@
   "models": {
     "carriage": {
       "file": "assets/models/carriage.glb",
-      "version": "c83208cee1",
-      "builtAt": "2026-12-04 23:36:24",
+      "version": "43646c8538",
+      "builtAt": "2026-12-05 00:01:30",
       "bytes": 5962500,
-      "buildSeconds": 9.4,
+      "buildSeconds": 12.9,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -19,10 +19,10 @@
     },
     "override_panel": {
       "file": "assets/models/override_panel.glb",
-      "version": "e693efb5a1",
-      "builtAt": "2026-12-04 23:36:26",
+      "version": "47faf1fa7a",
+      "builtAt": "2026-12-05 00:01:33",
       "bytes": 219668,
-      "buildSeconds": 1.0,
+      "buildSeconds": 1.1,
       "meta": {
         "leverPivot": [
           0,
@@ -38,9 +38,9 @@
     "creature": {
       "file": "assets/models/creature.glb",
       "version": "46b488144b",
-      "builtAt": "2026-12-04 23:36:25",
+      "builtAt": "2026-12-05 00:01:32",
       "bytes": 475432,
-      "buildSeconds": 1.2,
+      "buildSeconds": 1.6,
       "meta": {
         "height": 2.43,
         "clips": [

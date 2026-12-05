@@ -331,6 +331,10 @@ function fatal(html, err) {
 $('#start').onclick = () => {
   sfx.start();
   $('#intro').classList.add('hidden');
+  $('#howto').classList.remove('hidden');
+};
+$('#howtoNext').onclick = () => {
+  $('#howto').classList.add('hidden');
   $('#controls').classList.remove('hidden');
 };
 for (const [id, scheme] of [['#useWasd', 'wasd'], ['#useArrows', 'arrows']]) {
