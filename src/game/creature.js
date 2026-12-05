@@ -11,7 +11,7 @@ function swayStrands(m) {
   m.needsUpdate = true;
 }
 
-// THE HOLLOW — behaviour. The model and its animations come from creature.glb.
+// THE MOURNER — behaviour. The model and its animations come from creature.glb.
 //
 // Learnable rules (what the player can figure out):
 //   * It only HUNTS when your attention bar is full. Below that it wanders, then
@@ -46,7 +46,7 @@ export class Creature {
     this.model.traverse(o => {
       if (!o.isMesh) return;
       o.castShadow = true; o.frustumCulled = false;
-      for (const m of [].concat(o.material)) if (m.name === 'HollowStrand') swayStrands(m);   // the tendrils drift on their own
+      for (const m of [].concat(o.material)) if (m.name === 'MournerThread') swayStrands(m);   // loose threads drift on their own
     });
     this.root.add(this.model);
     this.mixer = new THREE.AnimationMixer(this.model);
@@ -134,16 +134,6 @@ export class Creature {
       if (this.stutterT <= 0) { this.stutterT = 0; this.mixer?.update(this.held * 1.6); this.stutterIn = 1.5 + Math.random() * 4.5; }
     } else this.mixer?.update(dt);
     SWAY.time.value += dt;
-    // joints cracking: often while it crawls after you, sometimes when it's just near you
-    if (g.listener && this.state !== 'outside') {
-      const L = g.listener, d = Math.hypot(L.x - this.root.position.x, L.z - this.root.position.z);
-      this.crackIn = (this.crackIn ?? 3) - dt;
-      if (this.crackIn <= 0) {
-        const crawling = this.current === 'Crawl';
-        if (crawling || d < 15) this.sfx.boneCrack(d, g.pan ? g.pan(this.root.position) : 0, crawling ? 3 + Math.floor(Math.random() * 3) : 2 + Math.floor(Math.random() * 2), false);
-        this.crackIn = crawling ? 1.5 + Math.random() * 2.5 : 6 + Math.random() * 8;
-      }
-    }
     if (this.dropT > 0) this.dropT -= dt;
     if (this.state === 'lunge' || this.state === 'outside' || !g.player) return;
     const p = this.root.position;
@@ -260,7 +250,7 @@ export class Creature {
           const L = g.listener || P;
           const dd = Math.hypot(L.x - p.x, L.z - p.z);
           this.sfx.growl(dd, g.pan(p));                // every chase starts with a growl
-          this.sfx.boneCrack(dd, g.pan(p));
+          this.sfx.dropCrack(dd, g.pan(p));            // the recorded crack: only here
           this.dropT = 0.45;
         }
         this.play('Crawl', speed / 3.6);
@@ -271,7 +261,6 @@ export class Creature {
       if (face) this.turnTo(Math.atan2(face.x - p.x, face.z - p.z), dt, 4);
       if (this.state === 'stunned') this.play('Rattle', 2.6);          // convulsing, arms up against the light
       else if (this.state === 'notice' && this.actions.Notice) {                                     // it spots you: head jerks, body shudders
-        if (this.current !== 'Notice') { const L = g.listener || P; this.sfx.boneCrack(Math.hypot(L.x - p.x, L.z - p.z), g.pan(p), 3, false); }
         this.play('Notice');
       }
       else this.play(this.state === 'rattle' || this.state === 'force' ? 'Rattle' : 'Idle', this.state === 'force' ? 1.7 : 1);

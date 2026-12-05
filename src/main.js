@@ -30,7 +30,7 @@ const TUNE = {
   // 'CARRIAGE n/7' screen. Raise it to switch the later carriages on (they're already built).
   run: { carriages: 7, playable: 2, breach: 15, escPerLevel: 0.12 },
   c2: { time: 900, searchNoise: 16, quietNoise: 2, easeTime: 1.4, wrongNoise: 45, lock: 20, aggroStep: 0.03, aggroMax: 0.3,
-        // carriage 2: the Hollow sees MOVEMENT. How far away it can spot you (m):
+        // carriage 2: the Mourner sees MOVEMENT. How far away it can spot you (m):
         sight: { still: 10, crouchStill: 4, crouchWalk: 8, walk: 12, sprint: 22, flash: 5, booth: 0.5, boothLit: 3, path: 8, pathStand: 14, pathCos: 0.9 } },               // carriages per run, seconds before it breaks in
   panelOdds: { seats: 0.45, washroom: 0.25, between: 0.30 },          // where the override panel appears                                                       // seconds you can stay in a washroom
   // after the override: it's desperate. Sees you from far away, outruns your sprint (x1.1),
@@ -263,6 +263,7 @@ function endOfDemo() {
   state.over = true;
   document.exitPointerLock();
   sfx.setChase(false);
+  sfx.ding();
   $('#fade').style.opacity = 1;
   const b = $('#levelBanner');
   setTimeout(() => { b.textContent = `CARRIAGE ${level + 1}/${TUNE.run.carriages}`; b.style.opacity = 1; }, 800);
@@ -332,6 +333,7 @@ function updateScares(dt) {
 
 function nextCarriage() {
   state.over = true;                                   // pause play during the fade
+  sfx.setChase(false); sfx.ding();                     // carriage cleared
   $('#keys').classList.add('hidden'); guideKind = null;
   document.exitPointerLock();
   $('#fade').style.opacity = 1;
@@ -656,7 +658,7 @@ function forceChance() {
     W.perUse * Math.max(0, state.wcUses - 1) + (state.obj ? W.escalated : 0) + (state.desperate ? TUNE.desperate.forceBonus : 0));
 }
 
-function catchPlayer(reason = 'The Hollow caught you.') {
+function catchPlayer(reason = 'The Mourner caught you.') {
   $('#keys').classList.add('hidden'); guideKind = null;
   if (state.dying || state.over) return;
   state.dying = true;
@@ -760,8 +762,16 @@ function pollPad(dt) {
     state.pitch = THREE.MathUtils.clamp(state.pitch - pad.ry * Math.abs(pad.ry) * 4.2 * dt, -1.25, 1.25);
   }
 }
+// red pulse at the screen edges, in time with the heartbeat (stronger the closer she is)
+sfx.onBeat = k => {
+  const el = $('#pulse');
+  if (!state.playing || state.paused || state.dying) return;
+  el.style.transition = 'none'; el.style.opacity = (0.15 + 0.6 * k).toFixed(2);
+  void el.offsetWidth;
+  el.style.transition = 'opacity .5s ease-out'; el.style.opacity = 0;
+};
 // rumble on the scary moments
-for (const [name, ms, strong, weak] of [['growl', 900, 1, 0.8], ['boneCrack', 260, 0.9, 0.3], ['bang', 300, 0.8, 0.7], ['crash', 500, 1, 1],
+for (const [name, ms, strong, weak] of [['growl', 900, 1, 0.8], ['boneCrack', 260, 0.9, 0.3], ['dropCrack', 700, 1, 0.6], ['bang', 300, 0.8, 0.7], ['crash', 500, 1, 1],
   ['surge', 500, 0.6, 0.6], ['railScreech', 1800, 0.4, 0.9], ['death', 1200, 1, 1], ['sting', 250, 0.35, 0.3], ['rattle', 220, 0.3, 0.5]]) {
   const orig = sfx[name]?.bind(sfx);
   if (orig) sfx[name] = (...a) => { if (padMode) pad.rumble(ms, strong, weak); return orig(...a); };
@@ -1014,7 +1024,7 @@ function tick(dt, t) {
   });
 
   sfx.setChase(state.stage === 'hunted');
-  sfx.update(dt, { attention: state.att, exhausted: state.exhausted,
+  sfx.update(dt, { attention: state.att, exhausted: state.exhausted, near: creature.state === 'outside' ? 99 : creatureDist(),
                    panelDist: state.obj || level !== 1 ? 99 : Math.hypot(p.x - panelModel.position.x, p.z - panelModel.position.z) });
 }
 

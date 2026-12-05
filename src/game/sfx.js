@@ -20,6 +20,36 @@ export class Sfx {
     for (const f of [50, 100, 150]) { const o = ctx.createOscillator(); o.frequency.value = f; const g = ctx.createGain(); g.gain.value = 1 / f * 20; o.connect(g).connect(this.hum); o.start(); }
     this.nextClack = 0;
     this.nextBeat = 0;
+    // ominous bed under every chase: detuned drone + a rising dissonant cluster, faded in by setChase
+    this.dread = ctx.createGain(); this.dread.gain.value = 0; this.dread.connect(this.master);
+    const dlp = ctx.createBiquadFilter(); dlp.type = 'lowpass'; dlp.frequency.value = 320; dlp.connect(this.dread);
+    const swell = ctx.createGain(); swell.gain.value = 0.6; swell.connect(dlp);
+    const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 0.35; lg.gain.value = 0.35;
+    lfo.connect(lg).connect(swell.gain); lfo.start();
+    for (const [f, type, gn] of [[41.2, 'sawtooth', 0.5], [43.65, 'sawtooth', 0.45], [61.7, 'triangle', 0.35], [82.4, 'sawtooth', 0.18]]) {
+      const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
+      const g = ctx.createGain(); g.gain.value = gn; o.connect(g).connect(swell); o.start();
+    }
+    this.cluster = ctx.createGain(); this.cluster.gain.value = 0; this.cluster.connect(this.master);
+    const cbp = ctx.createBiquadFilter(); cbp.type = 'bandpass'; cbp.frequency.value = 900; cbp.Q.value = 0.8; cbp.connect(this.cluster);
+    const trem = ctx.createGain(); trem.gain.value = 0.7; trem.connect(cbp);
+    const tl = ctx.createOscillator(), tg = ctx.createGain(); tl.frequency.value = 7; tg.gain.value = 0.3; tl.connect(tg).connect(trem.gain); tl.start();
+    this.clusterOsc = [440, 466.2, 493.9, 523.3].map(f => { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; const g = ctx.createGain(); g.gain.value = 0.25; o.connect(g).connect(trem); o.start(); return o; });
+    // recorded bone crack for the moment she drops onto all fours
+    fetch('./assets/sfx/bone_crack.mp3').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b))
+      .then(buf => { this.crackBuf = buf; }).catch(() => {});
+  }
+  /** She drops onto all fours: the recorded crack, loud (louder the closer she is). */
+  dropCrack(dist, pan = 0) {
+    if (!this.ctx) return;
+    if (!this.crackBuf) return this.boneCrack(dist, pan);              // not loaded yet: the synthesized one
+    const v = Math.max(0.55, 1 - dist / 35);
+    const src = this.ctx.createBufferSource(); src.buffer = this.crackBuf;
+    const g = this.ctx.createGain(); g.gain.value = 2.2 * v;
+    const p = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
+    if (p) { p.pan.value = Math.max(-1, Math.min(1, pan)); src.connect(g).connect(p).connect(this.master); }
+    else src.connect(g).connect(this.master);
+    src.start();
   }
 
   loopNoise(freq, gain, type = 'lowpass') {
@@ -80,6 +110,23 @@ export class Sfx {
     for (let i = 0; i < 22; i++)                                                  // wet rasp
       this.burst({ freq: 320 + Math.random() * 380, q: 1.6, type: 'bandpass', gain: 1.8 * v * (1 - i / 26), dur: 0.09, delay: 0.03 + i * 0.07, pan });
     this.tone([760, 805, 1130], { gain: 0.2 * v, dur: 0.9, cutoff: 4200, slide: 0.55 });   // a shriek riding on top
+  }
+  lubDub(v, delay) {                                               // one heart thump you can actually hear
+    this.burst({ freq: 85, gain: 1.1 * v, dur: 0.14, delay });
+    this.burst({ freq: 160, q: 1.2, type: 'bandpass', gain: 0.45 * v, dur: 0.08, delay });
+    if (!delay) this.tone([62], { type: 'sine', gain: 0.25 * v, dur: 0.16, cutoff: 300 });
+  }
+  /** Carriage cleared: a big, ringing station bell. */
+  ding() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime, base = 660;
+    for (const [m, g, d] of [[1, 0.42, 3.8], [2.0, 0.2, 2.6], [2.76, 0.16, 2.0], [5.4, 0.08, 1.2], [8.93, 0.04, 0.7]]) {   // bell partials
+      const o = this.ctx.createOscillator(); o.type = 'sine'; o.frequency.value = base * m;
+      const gn = this.ctx.createGain();
+      gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(g, t + 0.006); gn.gain.exponentialRampToValueAtTime(0.0001, t + d);
+      o.connect(gn).connect(this.master); o.start(t); o.stop(t + d + 0.05);
+    }
+    this.burst({ freq: 5200, q: 3, type: 'bandpass', gain: 0.25, dur: 0.03 });                          // the strike
   }
   boneCrack(dist, pan = 0, snaps = 9, thud = true) {
     const v = Math.max(0, 1 - dist / 30);          // heard from about two carriages away
@@ -153,7 +200,10 @@ export class Sfx {
   setChase(on) {
     if (!this.ctx || on === this.chasing) return;
     this.chasing = on;
-    if (on) { this.beat = 0; this.nextNote = this.ctx.currentTime + 0.05; }
+    const t = this.ctx.currentTime;
+    this.dread.gain.setTargetAtTime(on ? 0.55 : 0, t, on ? 0.4 : 1.2);          // the dread swells in, and lingers after
+    this.cluster.gain.setTargetAtTime(on ? 0.05 : 0, t, on ? 1.5 : 1.0);
+    if (on) { this.beat = 0; this.nextNote = t + 0.05; this.riseAt = t; this.nextWhisper = t + 1.5; this.nextHeart = t + 0.2; }
   }
 
   chaseMusic() {
@@ -161,11 +211,28 @@ export class Sfx {
     while (this.nextNote < ctx.currentTime + 0.12) {
       const t = this.nextNote, i = this.beat % 16;
       const motif = [55, 55, 58.27, 55, 55, 55, 61.74, 58.27];
-      this.note(motif[i % 8], t, step * 0.9, i % 4 === 0 ? 0.32 : 0.2);
+      this.note(motif[i % 8], t, step * 0.9, i % 4 === 0 ? 0.22 : 0.13);
       if (i % 8 === 0) this.hit(t, 0.7);
       if (i % 8 === 4) this.hit(t, 0.35);
       if (i === 0 && (this.beat / 16) % 2 === 0) this.screech(t);
       this.nextNote += step; this.beat++;
+    }
+    const now = ctx.currentTime;
+    // the cluster keeps climbing (resets every 8 s), so the tension never settles
+    const k = ((now - this.riseAt) % 8) / 8;
+    this.clusterOsc.forEach((o, j) => o.frequency.setTargetAtTime([440, 466.2, 493.9, 523.3][j] * (1 + 0.5 * k), now, 0.1));
+    // a heavy heartbeat under everything
+    while (this.nextHeart < now + 0.12) {
+      const d = Math.max(0, this.nextHeart - now);
+      this.burst({ freq: 55, gain: 0.9, dur: 0.16, delay: d }); this.burst({ freq: 48, gain: 0.6, dur: 0.2, delay: d + 0.17 });
+      setTimeout(() => this.chasing && this.onBeat?.(1), d * 1000);                 // the screen pulses with it
+      this.nextHeart += 0.62;
+    }
+    // breathy whispers from either side
+    if (now > this.nextWhisper) {
+      const pan = Math.random() * 2 - 1;
+      for (let w = 0; w < 5; w++) this.burst({ freq: 1800 + Math.random() * 2600, q: 6, type: 'bandpass', gain: 0.22, dur: 0.18 + Math.random() * 0.2, delay: w * 0.11, pan });
+      this.nextWhisper = now + 1.8 + Math.random() * 3.5;
     }
   }
 
@@ -196,7 +263,7 @@ export class Sfx {
   }
 
   /** Called every frame. */
-  update(dt, { attention = 0, exhausted = 0, panelDist = 99, moving = 0 }) {
+  update(dt, { attention = 0, exhausted = 0, panelDist = 99, moving = 0, near = 99 }) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     if (this.chasing) this.chaseMusic();
@@ -206,11 +273,12 @@ export class Sfx {
       this.burst({ freq: 220, gain: 0.25, dur: 0.12 }); this.burst({ freq: 220, gain: 0.2, dur: 0.12, delay: 0.16 });
       this.nextClack = t + 1.25 + Math.random() * 0.1;
     }
-    if (attention > 75 && t > this.nextBeat) {   // heartbeat
-      const v = 0.35 + 0.5 * (attention - 75) / 25;
-      this.tone([48], { type: 'sine', gain: v, dur: 0.18, cutoff: 200 });
-      setTimeout(() => this.tone([44], { type: 'sine', gain: v * 0.8, dur: 0.2, cutoff: 200 }), 170);
-      this.nextBeat = t + (attention >= 100 ? 0.42 : 0.8);
+    // heartbeat: pounds harder and faster the closer she is (hiding included), or the more she's onto you
+    const k = Math.max(Math.min(1, Math.max(0, 1 - (near - 2) / 14)), attention > 75 ? (attention - 75) / 25 : 0);
+    if (k > 0.02 && !this.chasing && t > this.nextBeat) {
+      const v = 0.3 + 0.9 * k;
+      this.lubDub(v, 0); this.lubDub(v * 0.75, 0.16); this.onBeat?.(k);
+      this.nextBeat = t + (1.05 - 0.65 * k);                       // ~57 bpm far away, ~150 bpm right next to her
     }
   }
 }

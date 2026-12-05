@@ -59,7 +59,7 @@ the model is swapped into the running game (no refresh, you stay where you are)
 2. Pull the lever. That's loud, so expect attention.
 3. Reach the red doorway at the front of the train.
 
-**The Hollow (the creature):**
+**The Mourner (the creature):**
 
 - It's on the train from the start, wandering.
 - Your **ATTENTION** bar moves through stages: CALM, then UNEASY (it investigates your last noise), then STALKED (it watches you from a distance), then HUNTED. It only chases you when the bar is **full**.
@@ -86,7 +86,7 @@ All the numbers that control difficulty are in the `TUNE` block at the top of `s
 ```
 index.html               page + HUD
 src/main.js              renderer, player, stamina/attention, washrooms, objective, game over
-src/game/creature.js     the Hollow's behaviour (states, washroom visits, animation)
+src/game/creature.js     the Mourner's behaviour (states, washroom visits, animation)
 src/game/sfx.js          procedural sound effects (placeholders until the music milestone)
 src/world/train.js       builds the train from carriage.glb (colliders, lamps, doors, panel spots)
 src/world/tunnel.js      tunnel wall and passing lights seen through the windows

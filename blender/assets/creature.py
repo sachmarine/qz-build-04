@@ -1,7 +1,7 @@
 """
 ASSET: creature  ->  assets/models/creature.glb
 
-THE HOLLOW — an original creature for THE LAST TRAIN. (Clips: Idle, Notice, Walk, Run, Rattle, Crawl.)
+THE MOURNER — an original creature for THE LAST TRAIN. (Clips: Idle, Notice, Walk, Run, Rattle, Crawl.)
 A gaunt, emaciated figure about 2.4 m tall, stooped under the carriage ceiling.
 Its body is oily black, ribs and spine showing, and wet tendrils hang from its
 head, shoulders and hips down to the floor, trailing behind it. Its face is a
@@ -139,7 +139,7 @@ def seg_dist(p, a, b):
 
 def build_mesh(arm):
     body = Body()
-    TAR, MASK, STRAND, VOID = 0, 1, 2, 3
+    DRESS, SKIN, GLOVE, THREAD, METAL = 0, 1, 2, 3, 4
     rnd = random.Random(7)
     FRONT = 1.5 * math.pi                         # lathe angle that faces -Y (the face)
 
@@ -154,131 +154,119 @@ def build_mesh(arm):
             z -= step
         return out
 
-    # --- skull-like head (black, set back so the mask's holes look hollow)
-    head = [(2.50, .03, .03, .0), (2.46, .075, .08, .0), (2.40, .095, .10, .01), (2.30, .10, .105, .015),
-            (2.20, .095, .095, .02), (2.10, .075, .08, .02), (2.00, .06, .065, .01)]
-    body.lathe(rows(head, 0.02), ('head', 'neck'), TAR, seg=32)
+    # --- head: bald porcelain egg, a stitched seam down the front, NO eyes, a mouth pressed shut
+    SXY, SZ = 0.8, 0.84                                             # head size relative to the original sketch
+    hz = lambda z: 2.05 + (z - 2.05) * SZ
+    head = [(hz(z), rx * SXY, ry * SXY, cy * SXY) for z, rx, ry, cy in
+            [(2.53, .02, .02, .0), (2.50, .07, .075, .0), (2.45, .095, .105, .0), (2.37, .105, .118, .0),
+             (2.29, .1, .115, -.004), (2.21, .088, .104, -.008), (2.14, .07, .09, -.01), (2.09, .05, .065, -.004), (2.05, .038, .045, 0)]]
 
-    # --- the mask: a long cracked bone shell over the face, with holes for eyes and a gaping mouth
-    mask = [(2.49, .03, .05, -.01), (2.45, .085, .115, -.005), (2.38, .105, .13, 0), (2.30, .11, .135, 0),
-            (2.22, .105, .13, 0), (2.14, .09, .12, .0), (2.08, .07, .105, .0)]
-
-    def relief(a, z, x, y):
+    def face(a, z, x, y):
         d = a - FRONT
+        z = 2.05 + (z - 2.05) / SZ                                       # features placed in the sketch's heights
         g = lambda dd, dz, sd, sz: math.exp(-((dd / sd) ** 2 + (dz / sz) ** 2))
-        k = -0.2 * (g(d - .40, z - 2.335, .26, .06) + g(d + .40, z - 2.335, .26, .06))   # sunken sockets
-        k += -0.18 * g(d, z - 2.18, .26, .11)                                            # sunken mouth
-        k += 0.05 * g(d, z - 2.42, .07, .08)                                             # brow ridge seam
-        k += -0.05 * g(d - .6, z - 2.22, .12, .05) - 0.05 * g(d + .6, z - 2.22, .12, .05) # hollow cheeks
+        k = 0.05 * g(d, z - 2.43, 0.09, 0.1) + 0.03 * g(d, z - 2.33, 0.05, 0.08)                  # raised seam ridge
+        k -= 0.06 * (g(d - .38, z - 2.31, .2, .04) + g(d + .38, z - 2.31, .2, .04))                 # smooth, blind hollows
+        k -= 0.05 * (g(d - .62, z - 2.2, .14, .06) + g(d + .62, z - 2.2, .14, .06))                 # gaunt cheeks
+        k += 0.035 * g(d, z - 2.25, 0.06, 0.035)                                                      # a ghost of a nose
+        k -= 0.03 * g(d, z - 2.165, 0.22, 0.006)                                                      # mouth pressed shut
         return (x * k, y * k, 0.0)
 
-    def mask_cut(a, z):
-        d = a - FRONT
-        if abs(d) > 1.05 + 0.25 * max(0.0, z - 2.3):          # keep the front of the head only
-            return True
-        if ((abs(d) - 0.40) / 0.25) ** 2 + ((z - 2.335) / 0.055) ** 2 < 1:     # deep eye holes
-            return True
-        if (d / 0.28) ** 2 + ((z - 2.175) / 0.10) ** 2 < 1:                    # big gaping mouth
-            return True
-        if 2.40 < z < 2.47 and abs(d - 0.15 - (z - 2.4) * 1.5) < 0.025:            # crack across the brow
-            return True
-        return False
+    # smooth egg profile (a polyline outline shows rings in the shading)
+    top, bot = hz(2.535), hz(2.05)
+    hrows = []
+    z = top
+    while z >= bot - 1e-6:
+        t = (top - z) / (top - bot)
+        r = max(0.03, 0.106 * SXY * math.sin(math.pi * min(1.0, t ** 0.88)) ** 0.62)
+        hrows.append((z, r, r * 1.1, -0.006 * SXY * math.sin(math.pi * t)))
+        z -= 0.004
+    body.lathe(hrows, ('head', 'neck'), SKIN, seg=64, shape=face)
+    for i in range(9):                                                         # cross-stitches over the seam
+        z = hz(2.49 - i * 0.026)
+        ry = next(ry for (zz, rx, ry, cy) in hrows if zz <= z)
+        yz = -(ry * (1 + 0.04) + 0.004)
+        body.tube([(-0.009, yz + 0.002, z + 0.003), (0, yz, z), (0.009, yz + 0.002, z - 0.003)], [.0018, .002, .0018], ('head',), THREAD, seg=4)
 
-    body.lathe(rows(mask, 0.005), ('head',), MASK, seg=110, shape=relief, cut=mask_cut)
-    # pitch-black hollow behind the mask: what you see through the eyes and mouth
-    void = [(z, rx - .012, ry - .028, cy) for z, rx, ry, cy in mask]
-    body.lathe(rows(void, 0.02), ('head',), VOID, seg=36,
-               cut=lambda a, z: abs(a - FRONT) > 1.0)
+    # --- long neck and a high collar
+    body.tube([(0, 0, 1.95), (0, -.005, 2.06)], [.035, .032], ('neck', 'head'), SKIN, seg=12)
+    body.lathe([(2.06, .045, .045, 0), (2.0, .05, .05, 0), (1.94, .06, .058, 0)], ('neck', 'chest'), DRESS, seg=24)
 
-    # --- emaciated tar body: neck, torso, ribs
-    body.tube([(0, .0, 1.97), (0, .0, 2.08)], [.045, .04], ('neck', 'head'), TAR, seg=10)
-    body.tube([(0, 0, 1.18), (0, 0.01, 1.48), (0, 0.01, 1.78), (0, 0, 1.98)], [.10, .08, .12, .07],
-              ('hips', 'spine', 'chest', 'neck'), TAR, seg=14, squash=0.7)
-    for i in range(6):
-        z = 1.86 - i * 0.06
-        r = 0.115 - 0.004 * i
-        for s in (1, -1):
-            pts = [(s * r * math.cos(t), -0.085 * math.sin(t) - 0.005, z - 0.03 * t)
-                   for t in (0.25, 0.8, 1.35)]
-            body.tube(pts, [.009, .011, .007], ('chest', 'spine'), TAR, seg=6)
-    for i in range(9):                                       # spine knobs
-        z = 1.3 + i * 0.075
-        body.tube([(0, 0.06, z), (0, 0.085, z + 0.015)], [.018, .008], ('spine', 'chest', 'hips'), TAR, seg=6)
+    # --- bodice: tight waist, narrow shoulders
+    bod = [(1.95, .07, .06, 0), (1.9, .17, .09, 0), (1.8, .16, .1, 0), (1.62, .13, .095, 0), (1.45, .1, .08, 0), (1.32, .11, .085, 0), (1.22, .14, .1, 0)]
+    body.lathe(rows(bod, 0.03), ('chest', 'spine', 'hips', 'neck'), DRESS, seg=32,
+               shape=lambda a, z, x, y: (0, 0.012 * math.sin(a * 14) * (1 if z < 1.85 else 0), 0))        # seams
 
-    # --- long arms and clawed hands that hang below the knees
+    # --- skirt: sweeps to the floor, ragged hem, a train dragging behind her
+    sk = []
+    for i in range(22):
+        t = i / 21
+        sk.append((1.24 - t * 1.24, 0.14 + 0.36 * t ** 1.3, 0.11 + 0.3 * t ** 1.3, 0.12 * t ** 2))
+    body.lathe(sk, ('hips', 'spine', 'thigh.L', 'thigh.R', 'shin.L', 'shin.R'), DRESS, seg=56, tatter=0.55, seed=5,
+               shape=lambda a, z, x, y: (x * 0.07 * math.sin(9 * a + 2 * math.sin(3 * a)) * (1.2 - z),
+                                         y * 0.07 * math.sin(9 * a + 2 * math.sin(3 * a)) * (1.2 - z),
+                                         (-0.06 * rnd.random() if z < 0.15 else 0.0)))
+
+    # --- arms: puffed shoulders, fitted sleeves, long gloved fingers
     for side, s in (('L', 1), ('R', -1)):
-        ab = (f'shoulder.{side}', f'upperarm.{side}', f'forearm.{side}', f'hand.{side}', 'chest')
-        body.tube([(s * .13, .01, 1.91), (s * .245, .025, 1.65), (s * .27, .03, 1.40), (s * .285, .015, 1.16), (s * .30, 0, .93)],
-                  [.045, .03, .036, .024, .02], ab, TAR, seg=10)
-        body.tube([(s * .30, 0, .945), (s * .305, -.005, .86), (s * .31, -.01, .79)], [.02, .028, .024],
-                  (f'hand.{side}', f'forearm.{side}'), TAR, seg=10, squash=0.45)
-        for j, yo in enumerate((-.04, -.014, .012, .038)):
-            ln = 1.35 * (1.0 - 0.1 * abs(j - 1.5))
+        ab = (f'shoulder.{side}', f'upperarm.{side}', 'chest')
+        body.tube([(s * .14, .0, 1.92), (s * .21, .01, 1.88), (s * .25, .02, 1.78)], [.05, .075, .045], ab, DRESS, seg=14)       # puff
+        body.tube([(s * .24, .025, 1.8), (s * .265, .03, 1.5), (s * .28, .02, 1.25), (s * .3, 0, .96)], [.038, .032, .03, .026],
+                  (f'upperarm.{side}', f'forearm.{side}', f'hand.{side}'), DRESS, seg=12)
+        body.tube([(s * .30, 0, .97), (s * .305, -.005, .86), (s * .31, -.01, .79)], [.022, .03, .026],
+                  (f'hand.{side}', f'forearm.{side}'), GLOVE, seg=10, squash=0.45)
+        for j, yo in enumerate((-.036, -.012, .012, .036)):
+            ln = 1.45 * (1.0 - 0.1 * abs(j - 1.5))
             x0 = s * 0.31
-            pts = [(x0, yo - .01, .785), (x0 + s * .008, yo - .016, .785 - .11 * ln),
-                   (x0 - s * .004, yo - .03, .785 - .2 * ln), (x0 - s * .02, yo - .045, .785 - .27 * ln),
-                   (x0 - s * .03, yo - .07, .785 - .3 * ln)]
-            body.tube(pts, [.009, .008, .006, .004, .0008], (f'hand.{side}',), TAR, seg=6)
-        body.tube([(s * .295, -.03, .87), (s * .28, -.065, .78), (s * .27, -.09, .71)], [.01, .007, .001],
-                  (f'hand.{side}',), TAR, seg=6)
+            pts = [(x0, yo - .01, .785), (x0 + s * .008, yo - .016, .785 - .11 * ln), (x0 - s * .004, yo - .03, .785 - .2 * ln),
+                   (x0 - s * .018, yo - .045, .785 - .27 * ln), (x0 - s * .026, yo - .06, .785 - .31 * ln)]
+            body.tube(pts, [.0085, .0075, .006, .004, .0012], (f'hand.{side}',), GLOVE, seg=6)
+        body.tube([(s * .295, -.03, .87), (s * .28, -.065, .78), (s * .27, -.09, .72)], [.0095, .007, .0015], (f'hand.{side}',), GLOVE, seg=6)
+        # thin legs (mostly hidden by the skirt) so she still has something to crawl on
         lb = ('hips', f'thigh.{side}', f'shin.{side}', f'foot.{side}')
-        body.tube([(s * .11, 0, 1.24), (s * .118, 0, .96), (s * .12, 0, .68), (s * .12, .015, .40), (s * .12, .03, .11)],
-                  [.05, .04, .035, .026, .022], lb, TAR, seg=10)
-        body.tube([(s * .12, .06, .045), (s * .12, -.04, .03), (s * .12, -.2, .012)], [.03, .03, .004],
-                  (f'foot.{side}', f'shin.{side}'), TAR, seg=8, squash=0.5)
+        body.tube([(s * .1, 0, 1.2), (s * .11, 0, .68), (s * .115, .02, .1)], [.045, .032, .02], lb, GLOVE, seg=8)
+        body.tube([(s * .115, .05, .04), (s * .115, -.16, .015)], [.025, .006], (f'foot.{side}', f'shin.{side}'), GLOVE, seg=6, squash=0.5)
 
-    # --- the strands: wet black tendrils hanging off everything, trailing on the floor
-    def strand(p0, out, length, r0, bones, seed):
+    # --- a long needle in her right hand, pins in her left shoulder
+    body.tube([(-.32, -.06, .74), (-.33, -.12, .5), (-.335, -.15, .36)], [.004, .003, .0008], ('hand.R',), METAL, seg=6)
+    for i in range(7):
+        a = 0.3 + i * 0.32
+        base = Vector((0.19 + 0.04 * math.cos(a), 0.02 * math.sin(a * 2), 1.9 + 0.03 * math.sin(a)))
+        tip = base + Vector((0.05 + 0.04 * math.cos(a), -0.03 + 0.05 * math.sin(a), 0.08 + 0.03 * math.sin(a * 1.7)))
+        body.tube([base, tip], [.0028, .0012], ('shoulder.L', 'chest'), METAL, seg=5)
+        body.tube([tip, tip + (tip - base).normalized() * 0.008], [.006, .001], ('shoulder.L', 'chest'), METAL, seg=6)   # pin head
+
+    # --- loose threads hanging from the dress (they sway in the game)
+    def thread(p0, length, bones, seed):
         rs = random.Random(seed)
-        n = 7
         pts, p = [], Vector(p0)
-        drift = Vector((out[0], out[1], 0)) * (0.02 + 0.03 * rs.random())
-        for i in range(n):
+        for i in range(6):
             pts.append(p.copy())
-            step = length / (n - 1)
-            p = p + drift + Vector((rs.uniform(-.02, .02), rs.uniform(-.02, .02), -step))
-            if p.z < 0.012:                              # reached the floor: trail behind it
-                p.z = 0.012 + rs.random() * 0.006
-                p.y += step * 0.8
-        radii = [r0 * (1 - i / (n - 1)) ** 0.8 + 0.0015 for i in range(n)]
-        body.tube(pts, radii, bones, STRAND, seg=5, cap0=False)
+            p = p + Vector((rs.uniform(-.012, .012), rs.uniform(-.012, .012), -length / 5))
+            if p.z < 0.01:
+                p.z = 0.01
+        body.tube(pts, [.0025] * 5 + [.001], bones, THREAD, seg=4, cap0=False)
 
-    sd = 100
-    for i in range(24):                                  # from the crown and back of the head
-        a = FRONT + math.pi + rnd.uniform(-1.9, 1.9)
-        z = rnd.uniform(2.22, 2.47)
-        rr = 0.095 if z < 2.42 else 0.07
-        out = (math.cos(a), math.sin(a))
-        strand((rr * out[0], 0.015 + rr * out[1], z), out, rnd.uniform(0.6, 1.6), rnd.uniform(.008, .015),
-               ('head', 'neck'), sd); sd += 1
-    for i in range(26):                                  # shoulders, chest and back
+    sd = 300
+    for i in range(14):                                               # from the waist and skirt seams
         a = rnd.uniform(0, 2 * math.pi)
-        z = rnd.uniform(1.62, 1.95)
-        out = (math.cos(a), math.sin(a))
-        rx = 0.2 if abs(out[0]) > 0.7 else 0.12
-        strand((rx * out[0], 0.09 * out[1], z), out, rnd.uniform(0.7, 1.7), rnd.uniform(.01, .018),
-               ('chest', 'spine'), sd); sd += 1
-    for i in range(30):                                  # the ragged mass hanging from the hips
-        a = rnd.uniform(0, 2 * math.pi)
-        z = rnd.uniform(1.12, 1.34)
-        out = (math.cos(a), math.sin(a))
-        strand((0.13 * out[0], 0.1 * out[1], z), out, rnd.uniform(0.9, 1.55), rnd.uniform(.012, .022),
-               ('hips', 'spine'), sd); sd += 1
-    for side, s in (('L', 1), ('R', -1)):                # a few dripping off each arm
+        z = rnd.uniform(0.9, 1.3)
+        rr = 0.14 + 0.3 * max(0.0, (1.24 - z) / 1.24) ** 1.3
+        thread((rr * math.cos(a) * 1.04, rr * 0.82 * math.sin(a), z), rnd.uniform(0.25, 0.7), ('hips', 'spine'), sd); sd += 1
+    for side, s in (('L', 1), ('R', -1)):                             # and from the sleeves
         for i in range(4):
-            t = rnd.uniform(0.15, 0.85)
-            z = 1.85 - t * 0.85
-            x = s * (0.15 + 0.13 * t)
-            strand((x, 0.01, z), (s * 0.4, 0.3), rnd.uniform(0.25, 0.6), .008,
-                   (f'upperarm.{side}', f'forearm.{side}'), sd); sd += 1
+            t = rnd.uniform(0.2, 0.9)
+            thread((s * (0.25 + 0.05 * t), 0.02, 1.78 - 0.8 * t), rnd.uniform(0.15, 0.4), (f'upperarm.{side}', f'forearm.{side}'), sd); sd += 1
 
     me = bpy.data.meshes.new('MournerMesh')
     body.bm.to_mesh(me)
     allowed = body.allowed
     body.bm.free()
-    for m in (C.pbr('HollowTar', 'tar', tile=0.4), C.pbr('HollowMask', 'bone', tile=0.25),
-              C.pbr('HollowStrand', 'tar', tile=0.3, seed=121),
-              C.pbr('HollowVoid', base=(0.0, 0.0, 0.0), rough=1.0)):
+    for m in (C.pbr('MournerDress', 'velvet', tile=0.35, tone='#0e0b0c', worn='#221b1d', seed=31),
+              C.pbr('MournerPorcelain', 'porcelain', tile=0.3),
+              C.pbr('MournerGlove', 'tar', tile=0.5, seed=127),
+              C.pbr('MournerThread', base=(0.012, 0.01, 0.01), rough=0.7),
+              C.pbr('MournerSteel', base=(0.55, 0.55, 0.56), rough=0.28, metal=1.0)):
         me.materials.append(m)
     obj = C.link(bpy.data.objects.new('MournerBody', me))
     obj['tags'] = ['creature']

@@ -288,6 +288,18 @@ def bone(n=512, seed=130):
                 height=0.4 * mottle - 0.8 * crack, hstrength=1.0)
 
 
+def porcelain(n=512, seed=140):
+    """The Mourner's skin: cold, pale porcelain with a faint crackle glaze."""
+    u, v = coords(n)
+    mottle = fbm(n, 2.6, seed)
+    crackle = smoothstep(0.975, 0.995, 1 - np.abs(fbm(n, 1.6, seed + 1, (1, 1.2)) - 0.5) * 2)
+    col = lerp(hexc('#9c978e'), hexc('#7e786e'), mottle)
+    col = lerp(col, hexc('#3d362e'), 0.6 * crackle)
+    rough = 0.42 + 0.15 * mottle + 0.3 * crackle
+    return dict(color=np.clip(col, 0, 1), rough=np.clip(rough, 0, 1), metal=np.zeros_like(u),
+                height=0.3 * mottle - 0.6 * crackle, hstrength=0.7)
+
+
 # ---------------------------------------------------------------- utilities
 def normal_from_height(h, strength=1.0):
     n = h.shape[0]
@@ -298,6 +310,6 @@ def normal_from_height(h, strength=1.0):
     return np.stack([nx / ln, ny / ln, nz / ln], axis=-1) * 0.5 + 0.5
 
 
-GENERATORS = dict(tar=tar, bone=bone, wood=wood, velvet=velvet, floor=floor_planks, carpet=carpet_runner,
+GENERATORS = dict(porcelain=porcelain, tar=tar, bone=bone, wood=wood, velvet=velvet, floor=floor_planks, carpet=carpet_runner,
                   ceiling=ceiling_paint, brass=brass, iron=iron, linen=linen, glass=rain_glass,
                   shroud=shroud, skin=skin)
