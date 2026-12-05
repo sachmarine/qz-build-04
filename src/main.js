@@ -359,6 +359,7 @@ function nextCarriage() {
 addEventListener('keydown', e => {
   if (e.isTrusted && padMode && state.playing) { padMode = false; say(controlsHint()); }   // keyboard used: hints switch back
   if (e.code.startsWith('Arrow')) e.preventDefault();
+  if (!$('#phones').classList.contains('hidden')) { if (!e.repeat) beginPlay(); return; }   // any key starts
   if ((e.code === 'KeyM' || e.code === 'KeyI') && !e.repeat && state.playing && !state.dying) return toggleGuide(e.code === 'KeyM' ? 'keys' : 'help');
   if (e.code === 'Enter' && !$('#c2intro').classList.contains('hidden') && $('#keys').classList.contains('hidden')) return $('#c2go').click();
   if (state.paused) return;
@@ -709,8 +710,14 @@ function startPlaying(scheme, usePad) {
   state.playing = true;
   $('#controls').classList.add('hidden');
   $('#hud').classList.remove('hidden');
-  if (!usePad) renderer.domElement.requestPointerLock();
+  state.paused = true; $('#phones').classList.remove('hidden');     // headphones recommended, then play
 }
+function beginPlay() {
+  if ($('#phones').classList.contains('hidden')) return;
+  $('#phones').classList.add('hidden'); state.paused = false;
+  if (!padMode) renderer.domElement.requestPointerLock();
+}
+$('#phonesGo').onclick = beginPlay;
 const ctlView = v => { for (const id of ['#ctlMain', '#ctlKb', '#ctlPad']) $(id).classList.toggle('hidden', id !== v); };
 $('#useKeyboard').onclick = () => ctlView('#ctlKb');
 $('#useController').onclick = () => {
@@ -722,7 +729,7 @@ $('#useWasd').onclick = () => startPlaying('wasd', false);
 $('#useArrows').onclick = () => startPlaying('arrows', false);
 
 // ------------------------------------------------------------ controller
-const MENUS = [['#padLost', null], ['#c2intro', '#c2go'], ['#gameover', '#retry'], ['#demoEnd', '#playAgain'], ['#end', '#restart'], ['#howto', '#howtoNext'], ['#intro', '#start']];
+const MENUS = [['#padLost', null], ['#phones', '#phonesGo'], ['#c2intro', '#c2go'], ['#gameover', '#retry'], ['#demoEnd', '#playAgain'], ['#end', '#restart'], ['#howto', '#howtoNext'], ['#intro', '#start']];
 function padDown(i) {
   if (!$('#controls').classList.contains('hidden')) {              // choosing how to play
     if (!$('#ctlMain').classList.contains('hidden')) { if (i === 0) $('#useController').click(); else if (i === 2) $('#useKeyboard').click(); }
@@ -730,6 +737,7 @@ function padDown(i) {
     else if (i === 1) $('#ctlBack2').click();
     return;
   }
+  if (!$('#phones').classList.contains('hidden')) return beginPlay();   // any button starts
   for (const [screen, btn] of MENUS) {
     if ($(screen).classList.contains('hidden')) continue;
     if (screen === '#c2intro' && (i === 9 || i === 13)) break;      // guides still open over the briefing
