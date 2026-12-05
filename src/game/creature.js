@@ -1,3 +1,16 @@
+// strands: sway in a vertex shader, more toward their tips (lower = freer)
+const SWAY = { time: { value: 0 } };
+function swayStrands(m) {
+  m.onBeforeCompile = sh => {
+    sh.uniforms.uSway = SWAY.time;
+    sh.vertexShader = 'uniform float uSway;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      float free = clamp((1.9 - position.y) / 1.6, 0.0, 1.0);     // glTF is Y-up: lower = freer
+      transformed.x += sin(uSway * 1.7 + position.y * 4.0 + position.z * 9.0) * 0.035 * free;
+      transformed.z += cos(uSway * 1.3 + position.y * 3.0 + position.x * 7.0) * 0.03 * free;`);
+  };
+  m.needsUpdate = true;
+}
+
 // THE HOLLOW — behaviour. The model and its animations come from creature.glb.
 //
 // Learnable rules (what the player can figure out):
@@ -30,7 +43,11 @@ export class Creature {
   setModel(gltf) {
     if (this.model) this.root.remove(this.model);
     this.model = gltf.scene;
-    this.model.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
+    this.model.traverse(o => {
+      if (!o.isMesh) return;
+      o.castShadow = true; o.frustumCulled = false;
+      for (const m of [].concat(o.material)) if (m.name === 'HollowStrand') swayStrands(m);   // the tendrils drift on their own
+    });
     this.root.add(this.model);
     this.mixer = new THREE.AnimationMixer(this.model);
     this.actions = {};
@@ -109,7 +126,24 @@ export class Creature {
 
   /** g: {player, zMin, zMax, doors, esc, forceChance(), lingerChance, onCatch(), pan(pos)} */
   update(dt, g) {
-    this.mixer?.update(dt);
+    // stop-motion jerks: now and then it freezes for a split second, then skips ahead
+    this.stutterIn = (this.stutterIn ?? 2) - dt;
+    if (this.stutterIn <= 0 && !this.stutterT) { this.stutterT = 0.06 + Math.random() * 0.12; this.held = 0; }
+    if (this.stutterT > 0) {
+      this.stutterT -= dt; this.held += dt;
+      if (this.stutterT <= 0) { this.stutterT = 0; this.mixer?.update(this.held * 1.6); this.stutterIn = 1.5 + Math.random() * 4.5; }
+    } else this.mixer?.update(dt);
+    SWAY.time.value += dt;
+    // joints cracking: often while it crawls after you, sometimes when it's just near you
+    if (g.listener && this.state !== 'outside') {
+      const L = g.listener, d = Math.hypot(L.x - this.root.position.x, L.z - this.root.position.z);
+      this.crackIn = (this.crackIn ?? 3) - dt;
+      if (this.crackIn <= 0) {
+        const crawling = this.current === 'Crawl';
+        if (crawling || d < 15) this.sfx.boneCrack(d, g.pan ? g.pan(this.root.position) : 0, crawling ? 3 + Math.floor(Math.random() * 3) : 2 + Math.floor(Math.random() * 2), false);
+        this.crackIn = crawling ? 1.5 + Math.random() * 2.5 : 6 + Math.random() * 8;
+      }
+    }
     if (this.dropT > 0) this.dropT -= dt;
     if (this.state === 'lunge' || this.state === 'outside' || !g.player) return;
     const p = this.root.position;
@@ -236,6 +270,10 @@ export class Creature {
     } else {
       if (face) this.turnTo(Math.atan2(face.x - p.x, face.z - p.z), dt, 4);
       if (this.state === 'stunned') this.play('Rattle', 2.6);          // convulsing, arms up against the light
+      else if (this.state === 'notice' && this.actions.Notice) {                                     // it spots you: head jerks, body shudders
+        if (this.current !== 'Notice') { const L = g.listener || P; this.sfx.boneCrack(Math.hypot(L.x - p.x, L.z - p.z), g.pan(p), 3, false); }
+        this.play('Notice');
+      }
       else this.play(this.state === 'rattle' || this.state === 'force' ? 'Rattle' : 'Idle', this.state === 'force' ? 1.7 : 1);
     }
   }

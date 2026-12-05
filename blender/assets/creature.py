@@ -1,7 +1,7 @@
 """
 ASSET: creature  ->  assets/models/creature.glb
 
-THE HOLLOW — an original creature for THE LAST TRAIN.
+THE HOLLOW — an original creature for THE LAST TRAIN. (Clips: Idle, Notice, Walk, Run, Rattle, Crawl.)
 A gaunt, emaciated figure about 2.4 m tall, stooped under the carriage ceiling.
 Its body is oily black, ribs and spine showing, and wet tendrils hang from its
 head, shoulders and hips down to the floor, trailing behind it. Its face is a
@@ -329,24 +329,34 @@ def legs(p, amp, knee, lift=0.0):
 
 
 def clip_walk(f, n=48):
+    """Broken, limping gait: the right leg drags, hips hitch, shoulders uneven, head hanging at a wrong angle."""
     p = 2 * math.pi * f / n
-    r = legs(p, 24, 40)
-    tw = {29: -8, 30: -8, 31: -8}.get(f, 14)               # a sudden head tic
-    r.update({'hips': (0, 4 * math.sin(p), 5 * math.sin(p)), 'spine': (18, 0, -3 * math.sin(p)),
-              'chest': (14, 3 * math.sin(p + 1), 0), 'neck': (12, 0, 0), 'head': (18 + 4 * math.sin(2 * p), tw, 0)})
+    r = {}
+    for side, ph, amp, knee in (('L', 0.0, 26, 42), ('R', math.pi, 12, 14)):   # right leg barely lifts: it drags
+        th = -amp * math.sin(p + ph)
+        r[f'thigh.{side}'] = (th, 0, 0)
+        r[f'shin.{side}'] = (8 + knee * max(0.0, math.cos(p + ph)), 0, 0)
+        r[f'foot.{side}'] = (-th * 0.4 + (10 if side == 'R' else 0), 0, 0)
+    hitch = max(0.0, math.sin(p)) ** 3                                   # a lurch each time the bad leg takes weight
+    snap = {20: 1, 21: 1, 22: 0.6}.get(f, 0)                              # the head snaps upright, then falls again
+    r.update({'hips': (0, 5 * math.sin(p), 9 * math.sin(p) + 6 * hitch),
+              'spine': (22 + 4 * hitch, 0, -5 * math.sin(p)), 'chest': (16, 5 * math.sin(p + 1), 6),
+              'neck': (20 - 18 * snap, 0, 10), 'head': (24 + 5 * math.sin(2 * p) - 20 * snap, 10 * math.sin(p * 0.5), 26 - 30 * snap)})
     for side, s in (('L', 1), ('R', -1)):
         ph = 0 if s > 0 else math.pi
-        r[f'upperarm.{side}'] = (14 * math.sin(p + ph - 0.4), -6 * s, 0)
-        r[f'forearm.{side}'] = (-12 - 10 * max(0.0, -math.sin(p + ph - 0.9)), 0, 0)
-        r[f'hand.{side}'] = (-8 + 6 * math.sin(p + ph - 1.4), 0, 0)
-    return r, (0, 0, -0.02 + 0.025 * math.cos(2 * p))
+        lag = p + ph - 0.7                                                 # arms swing late, like dead weight
+        r[f'shoulder.{side}'] = (0, 0, (8 if s > 0 else -2))              # one shoulder higher than the other
+        r[f'upperarm.{side}'] = (10 * math.sin(lag), -5 * s, 4 * s * math.sin(lag))
+        r[f'forearm.{side}'] = (-8 - 12 * max(0.0, -math.sin(lag - 0.5)), 0, 0)
+        r[f'hand.{side}'] = (-14 + 8 * math.sin(lag - 0.9) + (18 if (f + 7 * s) % 31 < 2 else 0), 0, 0)   # finger twitches
+    return r, (0, 0, -0.03 + 0.02 * math.cos(2 * p) - 0.03 * hitch)
 
 
 def clip_run(f, n=24):
     p = 2 * math.pi * f / n
     r = legs(p, 45, 70, lift=8)
-    r.update({'hips': (0, 8 * math.sin(p), 10 * math.sin(p)), 'spine': (32, 0, -5 * math.sin(p)), 'chest': (22, 0, 0),
-              'neck': (-12, 0, 0), 'head': (-8 + 6 * math.sin(2 * p), 10 * math.sin(p), 0)})
+    r.update({'hips': (0, 8 * math.sin(p), 10 * math.sin(p)), 'spine': (34, 0, -6 * math.sin(p)), 'chest': (22, 4 * math.sin(p), 0),
+              'neck': (-12, 0, 8), 'head': (-8 + 8 * math.sin(2 * p), 12 * math.sin(p), 18)})
     for side, s in (('L', 1), ('R', -1)):
         ph = 0 if s > 0 else math.pi
         r[f'shoulder.{side}'] = (-10, 0, 0)
@@ -356,19 +366,41 @@ def clip_run(f, n=24):
     return r, (0, 0, -0.07 + 0.05 * math.cos(2 * p))
 
 
-def clip_idle(f, n=72):
+def clip_idle(f, n=96):
+    """Heavy breathing; the head slowly tilts too far, then snaps back; fingers twitch."""
     p = 2 * math.pi * f / n
-    tw = -22 if 50 <= f <= 53 else 16 + 3 * math.sin(p)
-    r = {'spine': (20 + 2 * math.sin(p), 0, 0), 'chest': (12 + 3 * math.sin(p), 0, 0), 'neck': (15, 0, 0),
-         'head': (25, tw, 0)}
+    breath = math.sin(2 * p)
+    t = f / n
+    tilt = 20 + 45 * min(1.0, max(0.0, (t - 0.15) / 0.55)) if t < 0.72 else 8          # slow lean... then a snap
+    r = {'spine': (22 + 3 * breath, 0, 0), 'chest': (12 + 5 * breath, 0, 3), 'neck': (16, 0, 6),
+         'head': (26 + 2 * breath, 8 * math.sin(p), tilt)}
     for side, s in (('L', 1), ('R', -1)):
+        r[f'shoulder.{side}'] = (0, 0, 4 * breath * s)
         r[f'upperarm.{side}'] = (3 * math.sin(p + s), -4 * s, 0)
         r[f'forearm.{side}'] = (-10, 0, 0)
-        r[f'hand.{side}'] = (-8 + 3 * math.sin(p + 1), 0, 0)
+        tw = 22 if (f + (9 if s > 0 else 40)) % 48 < 3 else 0                              # finger twitch
+        r[f'hand.{side}'] = (-8 + 3 * math.sin(p + 1) + tw, 0, 0)
         r[f'thigh.{side}'] = (-6, 0, 0)
         r[f'shin.{side}'] = (12, 0, 0)
         r[f'foot.{side}'] = (-6, 0, 0)
-    return r, (0, 0, -0.03)
+    return r, (0, 0, -0.03 - 0.008 * breath)
+
+
+def clip_notice(f, n=24):
+    """It spots you: freezes, the head jerks toward you, the body shudders."""
+    k = min(1.0, f / 4)                                                   # the jerk happens in the first frames
+    shake = (4 if f % 2 else -4) * (1 - f / n)
+    r = {'spine': (10 + shake, 0, 0), 'chest': (4, 0, shake), 'neck': (-4 * k, 0, 0),
+         'head': (-14 * k + shake, 0, 24 * (1 - k) + 6 * k)}
+    for side, s in (('L', 1), ('R', -1)):
+        r[f'shoulder.{side}'] = (0, 0, 6 * s * k)
+        r[f'upperarm.{side}'] = (-12 * k, -14 * s * k, 0)
+        r[f'forearm.{side}'] = (-26 * k, 0, 0)
+        r[f'hand.{side}'] = (-30 * k + shake * 2, 0, 0)                   # fingers spread and curl
+        r[f'thigh.{side}'] = (-10 * k, 0, 0)
+        r[f'shin.{side}'] = (18 * k, 0, 0)
+        r[f'foot.{side}'] = (-8 * k, 0, 0)
+    return r, (0, 0, -0.04 * k)
 
 
 def clip_rattle(f, n=30):
@@ -387,25 +419,27 @@ def clip_rattle(f, n=30):
 
 
 def clip_crawl(f, n=18):
-    """Four-legged gallop: torso near horizontal, arms as forelegs, head up and forward."""
+    """Spider-like four-beat gallop: long reaching arms, rippling spine, head twisted sideways."""
     p = 2 * math.pi * f / n
-    fore, hind = math.sin(p), math.sin(p + 2.2)
-    r = {'hips': (0, 4 * math.sin(p), 0), 'spine': (62 + 8 * math.sin(p + 0.5), 0, 0), 'chest': (30 + 6 * math.sin(p + 1), 0, 0),
-         'neck': (-48, 0, 0), 'head': (-34 + 8 * math.sin(2 * p), 8 * math.sin(p), 0)}
-    for side, s, ph in (('L', 1, 0.0), ('R', -1, 0.45)):
+    r = {'hips': (0, 6 * math.sin(p), 5 * math.sin(2 * p)),
+         'spine': (62 + 9 * math.sin(p + 0.5), 0, 6 * math.sin(p + 1.2)),            # a ripple runs up the spine
+         'chest': (30 + 7 * math.sin(p + 1.3), 0, -6 * math.sin(p + 2.0)),
+         'neck': (-50, 0, 0), 'head': (-34 + 6 * math.sin(2 * p), 6 * math.sin(p), 38)}  # head cocked sideways
+    for side, s, ph in (('L', 1, 0.0), ('R', -1, 1.7)):                                 # uneven four-beat gait
         a = math.sin(p + ph)
-        r[f'shoulder.{side}'] = (0, 0, 0)
-        r[f'upperarm.{side}'] = (-104 + 32 * a, -8 * s, 0)
-        r[f'forearm.{side}'] = (12 + 30 * max(0.0, math.cos(p + ph)), 0, 0)
-        r[f'hand.{side}'] = (40 - 20 * a, 0, 0)
-        h = math.sin(p + 2.2 + ph)
-        r[f'thigh.{side}'] = (-70 + 34 * h, 0, 8 * s)
-        r[f'shin.{side}'] = (75 - 25 * h, 0, 0)
+        reach = max(0.0, math.cos(p + ph))
+        r[f'shoulder.{side}'] = (0, 0, 6 * s * a)
+        r[f'upperarm.{side}'] = (-112 + 36 * a, -14 * s, 6 * s * reach)
+        r[f'forearm.{side}'] = (8 + 38 * reach, 0, 0)
+        r[f'hand.{side}'] = (52 - 26 * a, 0, 0)                                         # wrists bend back as they land
+        h = math.sin(p + 3.1 + ph * 0.6)
+        r[f'thigh.{side}'] = (-72 + 36 * h, 0, 12 * s)
+        r[f'shin.{side}'] = (78 - 28 * h, 0, 0)
         r[f'foot.{side}'] = (-25, 0, 0)
-    return r, (0, 0, -0.40 + 0.07 * math.cos(2 * p))
+    return r, (0, 0, -0.40 + 0.06 * math.cos(2 * p))
 
 
-CLIPS = [('Idle', clip_idle, 72, 3), ('Walk', clip_walk, 48, 1), ('Run', clip_run, 24, 1), ('Rattle', clip_rattle, 30, 1),
+CLIPS = [('Idle', clip_idle, 96, 2), ('Notice', clip_notice, 24, 1), ('Walk', clip_walk, 48, 1), ('Run', clip_run, 24, 1), ('Rattle', clip_rattle, 30, 1),
          ('Crawl', clip_crawl, 18, 1)]
 
 

@@ -2,10 +2,10 @@
   "models": {
     "carriage": {
       "file": "assets/models/carriage.glb",
-      "version": "ff6e17f510",
-      "builtAt": "2026-12-05 13:17:27",
+      "version": "c17341a366",
+      "builtAt": "2026-12-05 17:13:57",
       "bytes": 5962500,
-      "buildSeconds": 8.6,
+      "buildSeconds": 9.3,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -19,10 +19,10 @@
     },
     "override_panel": {
       "file": "assets/models/override_panel.glb",
-      "version": "bdebead3cb",
-      "builtAt": "2026-12-05 13:17:35",
+      "version": "8e7caffb4b",
+      "builtAt": "2026-12-05 17:14:06",
       "bytes": 219668,
-      "buildSeconds": 0.9,
+      "buildSeconds": 1.0,
       "meta": {
         "leverPivot": [
           0,
@@ -37,14 +37,15 @@
     },
     "creature": {
       "file": "assets/models/creature.glb",
-      "version": "61055b8c31",
-      "builtAt": "2026-12-05 13:17:38",
-      "bytes": 916140,
-      "buildSeconds": 1.1,
+      "version": "67a1036afc",
+      "builtAt": "2026-12-05 17:14:11",
+      "bytes": 944352,
+      "buildSeconds": 2.1,
       "meta": {
         "height": 2.43,
         "clips": [
           "Idle",
+          "Notice",
           "Walk",
           "Run",
           "Rattle",
@@ -61,10 +62,10 @@
     },
     "carriage2": {
       "file": "assets/models/carriage2.glb",
-      "version": "0d3de352e6",
-      "builtAt": "2026-12-05 13:17:32",
+      "version": "8a77cbd7be",
+      "builtAt": "2026-12-05 17:14:03",
       "bytes": 3500404,
-      "buildSeconds": 5.1,
+      "buildSeconds": 6.5,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -79,10 +80,10 @@
     },
     "c2_furniture": {
       "file": "assets/models/c2_furniture.glb",
-      "version": "39adc7e932",
-      "builtAt": "2026-12-05 13:17:18",
+      "version": "bf3dd32975",
+      "builtAt": "2026-12-05 17:13:48",
       "bytes": 1128452,
-      "buildSeconds": 10.4,
+      "buildSeconds": 4.7,
       "meta": {
         "kit": "carriage2"
       },

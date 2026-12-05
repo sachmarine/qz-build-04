@@ -81,17 +81,17 @@ export class Sfx {
       this.burst({ freq: 320 + Math.random() * 380, q: 1.6, type: 'bandpass', gain: 1.8 * v * (1 - i / 26), dur: 0.09, delay: 0.03 + i * 0.07, pan });
     this.tone([760, 805, 1130], { gain: 0.2 * v, dur: 0.9, cutoff: 4200, slide: 0.55 });   // a shriek riding on top
   }
-  boneCrack(dist, pan = 0) {
+  boneCrack(dist, pan = 0, snaps = 9, thud = true) {
     const v = Math.max(0, 1 - dist / 30);          // heard from about two carriages away
     if (v <= 0) return;
     const g = 0.35 + 1.4 * v;
     let t = 0;
-    for (let i = 0; i < 9; i++) {                  // a run of sharp snaps, irregular like joints giving way
+    for (let i = 0; i < snaps; i++) {              // a run of sharp snaps, irregular like joints giving way
       t += 0.025 + Math.random() * (i < 4 ? 0.06 : 0.11);
       this.burst({ freq: 2200 + Math.random() * 2600, q: 4, type: 'bandpass', gain: g * (0.6 + 0.6 * Math.random()), dur: 0.025, delay: t, pan });
       this.burst({ freq: 260 + Math.random() * 200, gain: g * 0.5, dur: 0.06, delay: t, pan });
     }
-    this.burst({ freq: 120, gain: g * 0.9, dur: 0.35, delay: 0.05, pan });          // the body hitting the floor
+    if (thud) this.burst({ freq: 120, gain: g * 0.9, dur: 0.35, delay: 0.05, pan });          // the body hitting the floor
     this.burst({ freq: 900, q: 1.2, type: 'bandpass', gain: g * 0.3, dur: 0.4, delay: 0.1, pan }); // wet tearing
   }
   playerStep(kind) {

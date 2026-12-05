@@ -11,6 +11,7 @@ import { Tunnel } from './world/tunnel.js';
 import { Creature } from './game/creature.js';
 import { Sfx } from './game/sfx.js';
 import { Carriage2 } from './world/carriage2.js';
+import { Pad, BUTTON_KEYS, padText } from './game/pad.js';
 
 const params = new URLSearchParams(location.search);
 const LOW = params.get('q') === 'low';            // ?q=low : no shadows, lower resolution
@@ -174,7 +175,9 @@ function fallbackBox() {
 
 // --------------------------------------------------------------- game state
 const $ = s => document.querySelector(s);
-const say = t => ($('#hint').textContent = t);
+const pad = new Pad();
+let padMode = false;                                             // playing with a controller: hints show buttons
+const say = t => ($('#hint').textContent = padMode ? padText(t) : t);
 const note = t => { state.msg = t; state.msgT = 2.5; say(t); };   // a message that stays up for a moment
 const keys = {};
 const SCHEMES = {
@@ -182,7 +185,7 @@ const SCHEMES = {
   arrows: { fwd: 'ArrowUp', back: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', label: 'ARROWS' },
 };
 let CTRL = SCHEMES.wasd;
-const controlsHint = () => `${CTRL.label} move · SHIFT sprint · hold C sneak · E doors / hide · Q pull lever · F flashlight · I help · M keys`;
+const controlsHint = () => padMode ? 'Ⓛ move · Ⓡ look · L3 sprint · hold Ⓑ crouch · Ⓐ interact · Ⓧ lever · Ⓨ flashlight · ☰ help · D-pad ↓ buttons' : `${CTRL.label} move · SHIFT sprint · hold C sneak · E doors / hide · Q pull lever · F flashlight · I help · M keys`;
 const state = {};
 let level = 1;                                     // which carriage of the run you're in (1..TUNE.run.carriages)
 const Z_MAX = 6.9;
@@ -352,6 +355,7 @@ function nextCarriage() {
 }
 
 addEventListener('keydown', e => {
+  if (e.isTrusted && padMode && state.playing) { padMode = false; say(controlsHint()); }   // keyboard used: hints switch back
   if (e.code.startsWith('Arrow')) e.preventDefault();
   if ((e.code === 'KeyM' || e.code === 'KeyI') && !e.repeat && state.playing && !state.dying) return toggleGuide(e.code === 'KeyM' ? 'keys' : 'help');
   if (e.code === 'Enter' && !$('#c2intro').classList.contains('hidden') && $('#keys').classList.contains('hidden')) return $('#c2go').click();
@@ -414,6 +418,8 @@ function c2Interact(n) {
   else if (n.kind === 'diagram') { c2.found.diagram = true; showDoc('Railway diagram', c2.diagramText()); }
   else if (n.kind === 'notice') { c2.found.notice = true; showDoc('Notice', c2.noticeText()); }
   else if (n.kind === 'relay') {
+    const f = c2.found;
+    if (!(f.log && f.diagram && f.notice)) return note(`The relay won't move without the right settings. Missing: ${missingList().join(', ')}.`);
     if (c2.lockT > 0) return note(`The relay is jammed — ${Math.ceil(c2.lockT)} s`);
     state.panelMode = true; drawRelay(); $('#relayUI').classList.remove('hidden');
   }
@@ -452,6 +458,10 @@ function toggleNotebook() {
   nb.innerHTML = `<h3>NOTEBOOK — ${n}/3 clues</h3>` + (parts.length ? parts.map(t => `<pre>${t.replace(/</g, '&lt;')}</pre>`).join('') : '<p>Nothing yet. Search drawers, read the walls.</p>') + '<div class="small">TAB — close</div>';
   nb.classList.remove('hidden');
 }
+function missingList() {
+  const f = c2.found;
+  return [!f.log && 'the maintenance log (a drawer)', !f.diagram && 'the railway diagram (on a wall)', !f.notice && 'the warning notice (on a wall)'].filter(Boolean);
+}
 function missingClues() {
   const f = c2.found, m = [!f.log && 'the maintenance log (a drawer)', !f.diagram && 'the railway diagram (on a wall)', !f.notice && 'the warning notice (on a wall)'].filter(Boolean);
   return m.length ? `<div class="small" style="color:#e0a070;margin-bottom:6px">You haven't found ${m.join(', ')} yet.</div>` : '';
@@ -459,9 +469,21 @@ function missingClues() {
 function drawRelay() {
   $('#relayUI').innerHTML = '<h3>SIGNAL RELAY</h3><div class="levers">' + ['SIGNAL', 'POINTS', 'BRAKE'].map((n, i) =>
     `<div class="lv${i === c2.sel ? ' sel' : ''}"><b>${n}</b>${[3, 2, 1].map(v => `<span class="${c2.levelPos[i] === v ? 'on' : ''}">${v}</span>`).join('')}</div>`).join('') +
-    `</div>${missingClues()}<div class="small"><b>1 · 2 · 3</b> click that lever to its next notch · <b>Q</b> pull the relay · <b>E</b> step away</div>`;
+    `</div>${missingClues()}<div class="small">${padMode ? '<b>D-pad ← ↑ →</b> click that lever to its next notch · <b>Ⓧ</b> pull the relay · <b>Ⓑ</b> step away' : '<b>1 · 2 · 3</b> click that lever to its next notch · <b>Q</b> pull the relay · <b>E</b> step away'}</div>`;
+}
+function padGuide() {
+  const row = (k, d) => `<tr><td>${k}</td><td>${d}</td></tr>`;
+  let h = `<div class="logo" style="font-size:28px;letter-spacing:6px">CONTROLLER<br/><span>GUIDE</span></div><p class="lead">Carriage ${level}/${TUNE.run.carriages} · the game is <b>NOT</b> paused · read this somewhere safe</p>`;
+  h += '<h3>EVERYWHERE</h3><table>' + row('Left stick', 'move (push lightly to walk slowly)') + row('Right stick', 'look around') + row('L3 (click left stick)', 'sprint') +
+       row('Ⓑ hold', 'crouch / sneak') + row('Ⓨ', 'flashlight on / off') + row('Ⓐ', 'open doors · hide in a washroom · leave it') +
+       row('Ⓐ hold', 'brace the washroom door when it tries to force it') + row('☰ Menu', 'how this carriage works') + row('D-pad ↓', 'this guide') + '</table>';
+  if (level === 1) h += '<h3>CARRIAGE 1</h3><table>' + row('Ⓧ', 'pull the override lever (when you can see it)') + '</table>';
+  else h += '<h3>CARRIAGE 2</h3><table>' + row('Ⓐ hold', 'search a drawer quietly') + row('Ⓐ tap', 'yank it open (fast, loud)') + row('Ⓐ', 'read a clue · step up to the relay') +
+       row('⧉ View', 'notebook of clues you found') + row('D-pad ← ↑ →', 'at the relay: click lever 1 / 2 / 3') + row('Ⓧ', 'at the relay: pull it') + row('Ⓑ', 'at the relay: step away') + '</table>';
+  return h + '<p class="ctl">Press <b>D-pad ↓</b> again to close</p>';
 }
 function keyGuide() {
+  if (padMode) return padGuide();
   const mv = CTRL.label === 'WASD' ? '<span class="key">W</span><span class="key">A</span><span class="key">S</span><span class="key">D</span>'
                                    : '<span class="key">↑</span><span class="key">←</span><span class="key">↓</span><span class="key">→</span>';
   const row = (k, d) => `<tr><td>${k}</td><td>${d}</td></tr>`;
@@ -488,12 +510,16 @@ function helpGuide() {
   } else {
     h += sec('🎯 GOAL', 'Find 3 clues → set the relay → pull it → run to the green door at the far end.');
     h += sec('🧩 CLUES', '<b>Log</b>: in a random drawer. Lever settings as symbols; one is smudged.<br/><b>Diagram</b> and <b>notice</b>: each on a random wall. The diagram turns symbols into numbers; the notice says how the smudged lever changed.<br/><b>TAB</b> notebook fills in the numbers for you.');
-    h += sec('🎚 RELAY', 'Always in the <b>back car, by the door you came in</b>. <b>E</b> step up · <b>1 2 3</b> click a lever · <b>Q</b> pull. Wrong pulls are loud; two jam it for 20 s.');
+    h += sec('🎚 RELAY', 'Always in the <b>back car, by the door you came in</b>. Locked until you have found all 3 clues. <b>E</b> step up · <b>1 2 3</b> click a lever · <b>Q</b> pull. Wrong pulls are loud; two jam it for 20 s.');
     h += sec('👁 IT IS PARTLY BLIND', 'It hunts by <b>sound and movement</b> more than sight. Stay low and still. Your flashlight gives you away, but you need it to read.');
     h += sec('🚪 HIDE', 'Washrooms, or crouch in a booth with your light off. <b>It sometimes checks booths.</b>');
     h += sec('⏱ 15:00', 'At <b>0:00</b> it knows where you are. After you pull the relay, it does too: <b>run</b>.');
   }
-  return h + '<p class="ctl"><span class="key">M</span> keybinds · press <span class="key">I</span> again to close</p>';
+  h += '<p class="ctl"><span class="key">M</span> keybinds · press <span class="key">I</span> again to close</p>';
+  if (padMode) h = h.replace(/<b>hold E<\/b>/g, '<b>hold Ⓐ</b>').replace(/<b>E<\/b>/g, '<b>Ⓐ</b>').replace(/<b>Q<\/b>/g, '<b>Ⓧ</b>').replace(/<b>C<\/b>/g, '<b>hold Ⓑ</b>')
+    .replace(/<b>TAB<\/b>/g, '<b>View</b>').replace(/<b>1 2 3<\/b>/g, '<b>D-pad ← ↑ →</b>').replace(/<b>Tap E<\/b>/g, '<b>Tap Ⓐ</b>').replace(/<b>Hold E<\/b>/g, '<b>Hold Ⓐ</b>')
+    .replace('<span class="key">M</span> keybinds · press <span class="key">I</span> again to close', '<b>D-pad ↓</b> buttons · press <b>☰</b> again to close');
+  return h;
 }
 let guideKind = null;
 function toggleGuide(kind) {
@@ -674,16 +700,73 @@ $('#howtoNext').onclick = () => {
   $('#howto').classList.add('hidden');
   $('#controls').classList.remove('hidden');
 };
-for (const [id, scheme] of [['#useWasd', 'wasd'], ['#useArrows', 'arrows']]) {
-  $(id).onclick = () => {
-    CTRL = SCHEMES[scheme];
-    say(controlsHint());
-    state.playing = true;
-    $('#controls').classList.add('hidden');
-    $('#hud').classList.remove('hidden');
-    renderer.domElement.requestPointerLock();
-  };
+function startPlaying(scheme, usePad) {
+  padMode = usePad; state.waitPad = false;
+  CTRL = SCHEMES[scheme];
+  say(controlsHint());
+  state.playing = true;
+  $('#controls').classList.add('hidden');
+  $('#hud').classList.remove('hidden');
+  if (!usePad) renderer.domElement.requestPointerLock();
 }
+const ctlView = v => { for (const id of ['#ctlMain', '#ctlKb', '#ctlPad']) $(id).classList.toggle('hidden', id !== v); };
+$('#useKeyboard').onclick = () => ctlView('#ctlKb');
+$('#useController').onclick = () => {
+  if (pad.connected && pad.seenInput) return startPlaying('wasd', true);
+  state.waitPad = true; ctlView('#ctlPad');                       // wait for the controller to wake up
+};
+for (const id of ['#ctlBack', '#ctlBack2']) $(id).onclick = () => { state.waitPad = false; ctlView('#ctlMain'); };
+$('#useWasd').onclick = () => startPlaying('wasd', false);
+$('#useArrows').onclick = () => startPlaying('arrows', false);
+
+// ------------------------------------------------------------ controller
+const MENUS = [['#padLost', null], ['#c2intro', '#c2go'], ['#gameover', '#retry'], ['#demoEnd', '#playAgain'], ['#end', '#restart'], ['#howto', '#howtoNext'], ['#intro', '#start']];
+function padDown(i) {
+  if (!$('#controls').classList.contains('hidden')) {              // choosing how to play
+    if (!$('#ctlMain').classList.contains('hidden')) { if (i === 0) $('#useController').click(); else if (i === 2) $('#useKeyboard').click(); }
+    else if (!$('#ctlKb').classList.contains('hidden')) { if (i === 0) $('#useWasd').click(); else if (i === 2) $('#useArrows').click(); else if (i === 1) $('#ctlBack').click(); }
+    else if (i === 1) $('#ctlBack2').click();
+    return;
+  }
+  for (const [screen, btn] of MENUS) {
+    if ($(screen).classList.contains('hidden')) continue;
+    if (screen === '#c2intro' && (i === 9 || i === 13)) break;      // guides still open over the briefing
+    if (i === 0 && btn) $(btn).click();
+    return;
+  }
+  if (state.panelMode && i === 1) return closeRelay();             // Ⓑ steps away from the relay
+  const code = BUTTON_KEYS[i];
+  if (code) dispatchEvent(new KeyboardEvent('keydown', { code }));
+}
+function padUp(i) {
+  const code = BUTTON_KEYS[i];
+  if (code) dispatchEvent(new KeyboardEvent('keyup', { code }));
+}
+function pollPad(dt) {
+  const touched = pad.poll(padDown, padUp);
+  if (touched && state.playing && !padMode) { padMode = true; say(controlsHint()); }
+  if (state.waitPad && pad.connected && pad.seenInput) startPlaying('wasd', true);
+  // controller dropped mid-game: pause until it's back
+  if (padMode && state.playing && !state.dying && !pad.connected && !state.padLost) {
+    state.padLost = true; state.paused = true; $('#padLost').classList.remove('hidden');
+    for (const k in keys) keys[k] = false;
+  }
+  if (state.padLost && pad.connected && pad.seenInput) {
+    state.padLost = false; $('#padLost').classList.add('hidden');
+    state.paused = !$('#c2intro').classList.contains('hidden');
+  }
+  if (padMode && state.playing && !state.paused && !state.dying) {   // right stick looks around
+    state.yaw -= pad.rx * Math.abs(pad.rx) * 6.0 * dt;
+    state.pitch = THREE.MathUtils.clamp(state.pitch - pad.ry * Math.abs(pad.ry) * 4.2 * dt, -1.25, 1.25);
+  }
+}
+// rumble on the scary moments
+for (const [name, ms, strong, weak] of [['growl', 900, 1, 0.8], ['boneCrack', 260, 0.9, 0.3], ['bang', 300, 0.8, 0.7], ['crash', 500, 1, 1],
+  ['surge', 500, 0.6, 0.6], ['railScreech', 1800, 0.4, 0.9], ['death', 1200, 1, 1], ['sting', 250, 0.35, 0.3], ['rattle', 220, 0.3, 0.5]]) {
+  const orig = sfx[name]?.bind(sfx);
+  if (orig) sfx[name] = (...a) => { if (padMode) pad.rumble(ms, strong, weak); return orig(...a); };
+}
+
 $('#retry').onclick = () => { resetGame(); placePanel(); renderer.domElement.requestPointerLock(); };          // same carriage
 $('#restart').onclick = async () => { level = 1; await buildWorld(1); resetGame(); placePanel(); renderer.domElement.requestPointerLock(); }; // new run
 
@@ -705,7 +788,9 @@ function tick(dt, t) {
     // standing still at the relay / reading: no walking (mouse look still works)
   } else if (!state.hiding) {
     moving = keys[CTRL.fwd] || keys[CTRL.back] || keys[CTRL.left] || keys[CTRL.right];
-    sneaking = keys.KeyC;
+    const padMove = padMode && pad.mag > 0;
+    moving = moving || padMove;
+    sneaking = keys.KeyC;                                                       // crouch is only C / hold Ⓑ
     sprinting = moving && (keys.ShiftLeft || keys.ShiftRight) && !state.exhausted && !sneaking;
     if (moving) {
       fwd.set(Math.sin(state.yaw), 0, Math.cos(state.yaw));
@@ -715,8 +800,9 @@ function tick(dt, t) {
       if (keys[CTRL.back]) move.add(fwd);
       if (keys[CTRL.left]) move.sub(right);
       if (keys[CTRL.right]) move.add(right);
-      const v = state.exhausted ? TUNE.speed.exhausted : sneaking ? TUNE.speed.sneak : sprinting ? TUNE.speed.sprint : TUNE.speed.walk;
-      move.normalize().multiplyScalar(v * dt);
+      if (padMode && pad.mag > 0) move.addScaledVector(fwd, pad.ly).addScaledVector(right, pad.lx);
+      const v = state.exhausted ? TUNE.speed.exhausted : sneaking ? TUNE.speed.sneak * (level === 2 ? 0.75 : 1) : sprinting ? TUNE.speed.sprint : TUNE.speed.walk;
+      move.normalize().multiplyScalar(v * dt * (padMove && !keys[CTRL.fwd] && !keys[CTRL.back] && !keys[CTRL.left] && !keys[CTRL.right] ? Math.max(0.4, pad.mag) : 1));   // stick: light push = slower
       const nx = THREE.MathUtils.clamp(p.x + move.x, -X_LIM, X_LIM);
       const nz = THREE.MathUtils.clamp(p.z + move.z, Z_MIN(), Z_MAX);
       if (!train.blocked(nx, p.z, TUNE.radius)) p.x = nx;
@@ -729,11 +815,13 @@ function tick(dt, t) {
     }
     state.sneaking = sneaking;
     const bob = moving ? Math.sin(t * (sprinting ? 12 : sneaking ? 6 : 9)) * (sprinting ? 0.04 : sneaking ? 0.01 : 0.025) : 0;
-    p.y = TUNE.eye + bob + Math.sin(t * 1.7) * 0.006 - (sneaking ? 0.35 : 0);
+    // crouch lowers you smoothly; in carriage 2 you get right down, almost lying flat
+    state.crouch = THREE.MathUtils.lerp(state.crouch || 0, sneaking ? (level === 2 ? 1.1 : 0.35) : 0, Math.min(1, dt * 7));
+    p.y = TUNE.eye + bob * (1 - state.crouch * 0.6) + Math.sin(t * 1.7) * 0.006 - state.crouch;
   } else if (!state.trans) {
     // a few careful steps inside the washroom (quiet; stays within the little room)
     const R = state.hiding.room;
-    const inMove = keys[CTRL.fwd] || keys[CTRL.back] || keys[CTRL.left] || keys[CTRL.right];
+    const inMove = keys[CTRL.fwd] || keys[CTRL.back] || keys[CTRL.left] || keys[CTRL.right] || (padMode && pad.mag > 0);
     if (R && inMove) {
       fwd.set(Math.sin(state.yaw), 0, Math.cos(state.yaw));
       right.set(fwd.z, 0, -fwd.x);
@@ -742,6 +830,7 @@ function tick(dt, t) {
       if (keys[CTRL.back]) move.add(fwd);
       if (keys[CTRL.left]) move.sub(right);
       if (keys[CTRL.right]) move.add(right);
+      if (padMode && pad.mag > 0) move.addScaledVector(fwd, pad.ly).addScaledVector(right, pad.lx);
       move.normalize().multiplyScalar(1.1 * dt);
       const free = (x, z) => R.obstacles.every(o => Math.hypot(x - o.x, z - o.z) > o.r + 0.18);
       const nx = THREE.MathUtils.clamp(p.x + move.x, R.minX, R.maxX);
@@ -898,8 +987,8 @@ function tick(dt, t) {
   else if (state.near === 'c2' && n2.kind === 'search') say(n2.s.opened ? 'E — read it again' : `${n2.s.label} — hold E: ease open quietly · tap E: yank`);
   else if (state.near === 'c2' && n2.kind === 'diagram') say(state.flash ? 'E — study the railway diagram' : 'Railway diagram — too dark to read · F flashlight');
   else if (state.near === 'c2' && n2.kind === 'notice') say(state.flash ? 'E — read the notice' : 'Notice — too dark to read · F flashlight');
-  else if (state.near === 'c2' && n2.kind === 'relay') say(c2.lockT > 0 ? `The relay is jammed — ${Math.ceil(c2.lockT)} s` : 'E — use the signal relay');
-  else if (state.hiding && creature.state === 'force' && creature.wc === state.hiding) say('HOLD  E  —  BRACE THE DOOR!');
+  else if (state.near === 'c2' && n2.kind === 'relay') say(!(c2.found.log && c2.found.diagram && c2.found.notice) ? `Signal relay — find all 3 clues first (${[c2.found.log, c2.found.diagram, c2.found.notice].filter(Boolean).length}/3)` : c2.lockT > 0 ? `The relay is jammed — ${Math.ceil(c2.lockT)} s` : 'E — use the signal relay');
+  else if (state.hiding && creature.state === 'force' && creature.wc === state.hiding) say(padMode ? 'HOLD  Ⓐ  —  BRACE THE DOOR!' : 'HOLD  E  —  BRACE THE DOOR!');
   else if (state.hiding && state.near === 'panel') say('Q — pull the emergency route override  ·  E to leave');
   else if (state.hiding) say('Hiding in the washroom · E to leave');
   else if (state.near === 'panel') say('Q — pull the emergency route override');
@@ -988,6 +1077,7 @@ placePanel();
 function loop() {
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
+  pollPad(dt);
   if (state.playing && !state.over && !state.paused) { tick(dt, t); hud(t); }
   else if (state.over && state.dying) creature.update(dt, {});
   train.update(t, dt, camera.position, creature.root.visible ? creature.pos : null);
