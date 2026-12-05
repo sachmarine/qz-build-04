@@ -32,6 +32,13 @@ export class Tunnel {
     this.from = from; this.to = to;
   }
 
+  /** After the route change (carriage 2): newer, paler tunnel, brighter work lights, faster. */
+  setRoute(n) {
+    this.mesh.material.color.set(n > 1 ? 0x8e908a : 0x5a5a58);
+    for (const l of this.lights) l.color.set(n > 1 ? 0xdfe8ff : 0xff9a3c);
+    this.speed = n > 1 ? 22 : 16;
+  }
+
   update(dt, speedFactor = 1) {
     const v = this.speed * speedFactor;
     this.tex.offset.x -= (v * dt) / 6;

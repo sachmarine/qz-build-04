@@ -66,8 +66,11 @@ export class Train {
           const glass = glassByIndex[idx];
           // Carriage 2 is the "dead" one: every other lamp has failed. Others: a few faulty lamps.
           const mode = (i === 2 && idx % 2 === 0) ? 'dead' : rng() < 0.22 ? 'faulty' : 'on';
-          this.lamps.push({ pos: o.getWorldPosition(new THREE.Vector3()), carriage: i, glass, mode,
+          this.lamps.push({ pos: o.getWorldPosition(new THREE.Vector3()), carriage: i, idx: +idx, glass, mode,
                             base: glass ? glass.material.emissiveIntensity : 4, level: 1, seed: rng() * 100, burst: 0 });
+        } else if (n.startsWith('WLAMP_')) {
+          this.lamps.push({ pos: o.getWorldPosition(new THREE.Vector3()), carriage: i, glass: null, mode: 'on', wall: true,
+                            base: 0, level: 1, seed: rng() * 100, burst: 0 });
         } else if (/^WC_[AB]_LAMP$/.test(n)) {
           const g = wcGlass[n[3]];
           this.lamps.push({ pos: o.getWorldPosition(new THREE.Vector3()), carriage: i, glass: g, mode: 'on', wc: true,
@@ -86,11 +89,12 @@ export class Train {
           else if (n.endsWith('_INSIDE')) wc.inside = o.getWorldPosition(new THREE.Vector3()).setY(0);
           else if (!wc.door) { wc.door = o; wc.baseRot = o.rotation.y; }
         } else if (n === 'SIGN_FRONT' || n === 'SIGN_REAR') {
-          addPlate(car, o, 0.34, 0.075, `CARRIAGE  ${this.count - i}`);
+          addPlate(car, o, 0.34, 0.075, "NORTHLINE");
         } else if (n === 'DOOR_FRONT' || n === 'DOOR_REAR') {
           this.doors.push({ name: n, carriage: i, pos: o.getWorldPosition(new THREE.Vector3()) });
         }
       });
+      if (i === 0) { this.rearLeaf = car.getObjectByName('DoorLeaf_Rear'); this.rearLeafX = this.rearLeaf?.position.x ?? 0; }
       for (const wc of Object.values(wcs)) {
         if (!(wc.door && wc.doorPos && wc.inside)) continue;
         // the door's face is ~0.30 m from the aisle marker; the creature stands 0.84 m back from it
@@ -111,6 +115,27 @@ export class Train {
         this.washrooms.push(wc);
       }
     }
+  }
+
+  /** New lamp pattern for each carriage of the run: more failures the further you get. */
+  reseedLamps(level) {
+    const rng = mulberry32(1717 + level * 31);
+    for (const L of this.lamps) {
+      L.dim = level === 2 ? (L.wall ? 0.3 : 0.4) : 1;           // carriage 2 runs on weak power
+      if (L.wc) continue;
+      const r = rng();
+      if (level === 2) { L.mode = L.wall ? (r < 0.35 ? 'dead' : 'on') : r < 0.5 ? 'dead' : r < 0.75 ? 'faulty' : 'on'; continue; }
+      if (L.wall) continue;
+      L.mode = (L.carriage === 2 && L.idx % 2 === 0) || r < 0.04 * (level - 1) ? 'dead'
+             : r < 0.22 + 0.03 * level ? 'faulty' : 'on';
+    }
+  }
+
+  /** The sliding door at the very back of the train: shut while it's trying to break in. */
+  setRearDoor(closed) {
+    if (!this.rearLeaf) return;
+    this.rearLeaf.position.x = this.rearLeafX + (closed ? 0.82 : 0);
+    this.rearLeaf.rotation.set(0, 0, 0);
   }
 
   /** Front doorway of the last carriage (toward daylight, -Z). */
@@ -148,14 +173,14 @@ export class Train {
         }
       }
       L.level += (lvl - L.level) * Math.min(1, dt * 30);
-      if (L.glass) L.glass.material.emissiveIntensity = L.base * (L.level + 3 * fl);
+      if (L.glass) L.glass.material.emissiveIntensity = L.base * (L.level + 3 * fl) * (L.dim ?? 1);
     }
     const near = [...this.lamps].sort((a, b) => a.pos.distanceToSquared(camPos) - b.pos.distanceToSquared(camPos));
     this.pool.forEach((light, i) => {
       const L = near[i];
       if (!L) { light.intensity = 0; return; }
       light.position.copy(L.pos);
-      light.intensity = 1.9 * (L.level + 4 * fl);
+      light.intensity = 1.9 * (L.level + 4 * fl) * (L.dim ?? 1);
     });
   }
 }

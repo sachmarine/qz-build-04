@@ -2,10 +2,10 @@
   "models": {
     "carriage": {
       "file": "assets/models/carriage.glb",
-      "version": "43646c8538",
-      "builtAt": "2026-12-05 00:01:30",
+      "version": "ff6e17f510",
+      "builtAt": "2026-12-05 13:17:27",
       "bytes": 5962500,
-      "buildSeconds": 12.9,
+      "buildSeconds": 8.6,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -19,10 +19,10 @@
     },
     "override_panel": {
       "file": "assets/models/override_panel.glb",
-      "version": "47faf1fa7a",
-      "builtAt": "2026-12-05 00:01:33",
+      "version": "bdebead3cb",
+      "builtAt": "2026-12-05 13:17:35",
       "bytes": 219668,
-      "buildSeconds": 1.1,
+      "buildSeconds": 0.9,
       "meta": {
         "leverPivot": [
           0,
@@ -37,10 +37,10 @@
     },
     "creature": {
       "file": "assets/models/creature.glb",
-      "version": "46b488144b",
-      "builtAt": "2026-12-05 00:01:32",
-      "bytes": 475432,
-      "buildSeconds": 1.6,
+      "version": "61055b8c31",
+      "builtAt": "2026-12-05 13:17:38",
+      "bytes": 916140,
+      "buildSeconds": 1.1,
       "meta": {
         "height": 2.43,
         "clips": [
@@ -54,9 +54,41 @@
         "runSpeed": 3.3,
         "crawlSpeed": 3.6
       },
-      "triangles": 7040,
+      "triangles": 14750,
       "meshObjects": 1,
-      "materials": 3,
+      "materials": 4,
+      "markers": 0
+    },
+    "carriage2": {
+      "file": "assets/models/carriage2.glb",
+      "version": "0d3de352e6",
+      "builtAt": "2026-12-05 13:17:32",
+      "bytes": 3500404,
+      "buildSeconds": 5.1,
+      "meta": {
+        "length": 15.0,
+        "innerWidth": 2.9,
+        "ceiling": 2.72,
+        "eyeHeight": 1.6,
+        "theme": "emerald"
+      },
+      "triangles": 85062,
+      "meshObjects": 17,
+      "materials": 19,
+      "markers": 52
+    },
+    "c2_furniture": {
+      "file": "assets/models/c2_furniture.glb",
+      "version": "39adc7e932",
+      "builtAt": "2026-12-05 13:17:18",
+      "bytes": 1128452,
+      "buildSeconds": 10.4,
+      "meta": {
+        "kit": "carriage2"
+      },
+      "triangles": 12328,
+      "meshObjects": 18,
+      "materials": 26,
       "markers": 0
     }
   }

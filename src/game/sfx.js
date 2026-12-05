@@ -57,6 +57,48 @@ export class Sfx {
   }
 
   // ---- named effects
+  /** Your own footsteps: loud sprinting, normal walking, almost silent sneaking. */
+  growl(dist = 0, pan = 0) {
+    if (!this.ctx) return;
+    const c = this.ctx, t = c.currentTime, v = Math.max(0.6, 1 - dist / 30);   // loud everywhere, deafening up close
+    const out = c.createGain();
+    out.gain.setValueAtTime(0.0001, t); out.gain.linearRampToValueAtTime(1.5 * v, t + 0.06);
+    out.gain.setValueAtTime(1.5 * v, t + 1.3); out.gain.exponentialRampToValueAtTime(0.0001, t + 2.3);
+    const ws = c.createWaveShaper(), k = new Float32Array(1024);                 // gritty, distorted throat
+    for (let i = 0; i < 1024; i++) k[i] = Math.tanh((i / 512 - 1) * 7);
+    ws.curve = k;
+    const trem = c.createGain(); trem.gain.value = 0.6;                          // rattling flutter
+    const lfo = c.createOscillator(), lg = c.createGain(); lfo.frequency.value = 19; lg.gain.value = 0.4;
+    lfo.connect(lg).connect(trem.gain); lfo.start(t); lfo.stop(t + 2.4);
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2400;
+    for (const f of [86, 91, 129, 172, 258]) {
+      const o = c.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f * 1.2, t); o.frequency.exponentialRampToValueAtTime(f * 0.78, t + 2.2);
+      o.connect(ws); o.start(t); o.stop(t + 2.4);
+    }
+    ws.connect(trem).connect(lp).connect(out).connect(this.master);
+    for (let i = 0; i < 22; i++)                                                  // wet rasp
+      this.burst({ freq: 320 + Math.random() * 380, q: 1.6, type: 'bandpass', gain: 1.8 * v * (1 - i / 26), dur: 0.09, delay: 0.03 + i * 0.07, pan });
+    this.tone([760, 805, 1130], { gain: 0.2 * v, dur: 0.9, cutoff: 4200, slide: 0.55 });   // a shriek riding on top
+  }
+  boneCrack(dist, pan = 0) {
+    const v = Math.max(0, 1 - dist / 30);          // heard from about two carriages away
+    if (v <= 0) return;
+    const g = 0.35 + 1.4 * v;
+    let t = 0;
+    for (let i = 0; i < 9; i++) {                  // a run of sharp snaps, irregular like joints giving way
+      t += 0.025 + Math.random() * (i < 4 ? 0.06 : 0.11);
+      this.burst({ freq: 2200 + Math.random() * 2600, q: 4, type: 'bandpass', gain: g * (0.6 + 0.6 * Math.random()), dur: 0.025, delay: t, pan });
+      this.burst({ freq: 260 + Math.random() * 200, gain: g * 0.5, dur: 0.06, delay: t, pan });
+    }
+    this.burst({ freq: 120, gain: g * 0.9, dur: 0.35, delay: 0.05, pan });          // the body hitting the floor
+    this.burst({ freq: 900, q: 1.2, type: 'bandpass', gain: g * 0.3, dur: 0.4, delay: 0.1, pan }); // wet tearing
+  }
+  playerStep(kind) {
+    const g = kind === 'sprint' ? 0.55 : kind === 'walk' ? 0.22 : 0.035;
+    this.burst({ freq: kind === 'sprint' ? 220 : 180, gain: g, dur: 0.12 });
+    this.burst({ freq: 900, q: 1.5, type: 'bandpass', gain: g * 0.5, dur: 0.05, delay: 0.01 });
+  }
   creatureStep(dist, pan) {
     const v = Math.max(0, 1 - dist / 15);          // audible from about one carriage away
     if (v <= 0) return;
@@ -80,6 +122,25 @@ export class Sfx {
   countdown(n) {
     if (n > 0) this.tone([n === 1 ? 1175 : 880], { type: 'sine', gain: 0.25, dur: 0.25, cutoff: 4000 });
     else this.tone([440, 466], { type: 'square', gain: 0.18, dur: 0.6, cutoff: 2000 });
+  }
+  /** Something heavy slamming against a door, metal shuddering, now and then a shriek. */
+  bang(power = 1) {
+    this.burst({ freq: 95, gain: 1.1 * power, dur: 0.45 });
+    this.burst({ freq: 380, q: 2, type: 'bandpass', gain: 0.5 * power, dur: 0.2 });
+    for (let i = 0; i < 3; i++) this.burst({ freq: 2000 + Math.random() * 2500, q: 7, type: 'bandpass', gain: 0.35 * power, dur: 0.06, delay: 0.04 + i * 0.05 });
+    if (Math.random() < 0.3) this.tone([520 + Math.random() * 200, 560 + Math.random() * 200], { gain: 0.08 * power, dur: 1.2, cutoff: 2200, slide: 0.55 });
+  }
+  crash() {
+    this.burst({ freq: 70, gain: 1.4, dur: 1.0 });
+    this.burst({ freq: 1500, q: 0.7, type: 'bandpass', gain: 0.9, dur: 0.6 });
+    this.tone([600, 640, 910], { gain: 0.16, dur: 2.2, cutoff: 2600, slide: 0.5 });
+  }
+  drawer() { this.burst({ freq: 600, q: 1.5, type: 'bandpass', gain: 0.45, dur: 0.35 }); this.burst({ freq: 180, gain: 0.3, dur: 0.15, delay: 0.3 }); }
+  click() { this.burst({ freq: 3200, q: 6, type: 'bandpass', gain: 0.35, dur: 0.04 }); }
+  clank() { this.burst({ freq: 140, gain: 1.0, dur: 0.5 }); this.burst({ freq: 2400, q: 5, type: 'bandpass', gain: 0.6, dur: 0.25 }); this.tone([180, 191], { type: 'square', gain: 0.12, dur: 0.6, cutoff: 1200 }); }
+  railScreech() {
+    this.tone([1900, 2150, 2600], { gain: 0.2, dur: 2.4, cutoff: 5000, slide: 0.7 });
+    for (let i = 0; i < 6; i++) this.burst({ freq: 160, gain: 0.6, dur: 0.2, delay: i * 0.18 });
   }
   doorOpen() { this.burst({ freq: 1400, q: 5, type: 'bandpass', gain: 0.25, dur: 0.08 }); this.tone([180, 240], { type: 'triangle', gain: 0.05, dur: 0.6, cutoff: 900, slide: 1.35 }); }
   doorClose() { this.burst({ freq: 300, gain: 0.6, dur: 0.25 }); this.burst({ freq: 2500, q: 4, type: 'bandpass', gain: 0.3, dur: 0.05, delay: 0.05 }); }

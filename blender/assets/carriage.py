@@ -35,6 +35,8 @@ BENCH_X = -(W - 0.545)  # left bench centre
 BENCH_OFF = 0.64        # bench centre offset from bay centre
 WIN_W, WIN_H, WIN_Z = 1.08, 0.78, 1.36
 DOOR_W, DOOR_H = 0.82, 2.0
+THEME = 'burgundy'       # 'emerald' for carriage 2 (set by carriage2.py)
+BENCHES = True           # carriage 2 places its own furniture from the game
 WC_BAY = 6               # front-left bay is a washroom (and, rotated, the rear-right bay)
 
 # ceiling arch (circle through (-W, CORNICE_Z), (0, PEAK_Z), (W, CORNICE_Z))
@@ -58,11 +60,24 @@ def materials():
     m = {}
     m['wood'] = C.pbr('Mahogany', 'wood', tile=1.4, seed=1, dark='#26120a', mid='#4a2414', light='#74401f')
     m['trim'] = C.pbr('MahoganyTrim', 'wood', tile=0.7, seed=7, dark='#140805', mid='#2c130a', light='#4a2412')
-    m['velvet'] = C.pbr('BurgundyVelvet', 'velvet', tile=0.5, sheen=0.35, sheen_tint=(0.6, 0.25, 0.28))
+    if THEME == 'emerald':
+        m['velvet'] = C.pbr('EmeraldVelvet', 'velvet', tile=0.5, sheen=0.4, sheen_tint=(0.35, 0.7, 0.5),
+                            tone='#123a2b', worn='#2f5546', damask=1.0)
+        m['curtain'] = C.pbr('EmeraldCurtain', 'velvet', tile=0.35, sheen=0.3, sheen_tint=(0.3, 0.6, 0.45),
+                             tone='#0d2a1f', worn='#1f4033', damask=0.6, seed=12)
+        m['lantern'] = C.pbr('WallLanternGlass', base=C.srgb('#f2d29a'), rough=0.3,
+                             emission=(1.0, 0.7, 0.38), emission_strength=5.0)
+        m['poster'] = C.pbr('PosterPaper', base=C.srgb('#8d8064'), rough=0.85)
+    else:
+        m['velvet'] = C.pbr('BurgundyVelvet', 'velvet', tile=0.5, sheen=0.35, sheen_tint=(0.6, 0.25, 0.28))
     m['brass'] = C.pbr('AgedBrass', 'brass', tile=0.4)
     m['iron'] = C.pbr('PaintedIron', 'iron', tile=0.8)
     m['floor'] = C.pbr('FloorPlanks', 'floor', tile=1.6)
-    m['carpet'] = C.pbr('AisleRunner', 'carpet', keep_uv=True)
+    if THEME == 'emerald':
+        m['carpet'] = C.pbr('EmeraldRunner', 'carpet', keep_uv=True, tone='#0f2e22', border='#9a7a3e',
+                            band='#081a12', motifc='#2c5a43')
+    else:
+        m['carpet'] = C.pbr('AisleRunner', 'carpet', keep_uv=True)
     m['ceiling'] = C.pbr('CeilingPaint', 'ceiling', tile=1.6)
     m['linen'] = C.pbr('Linen', 'linen', tile=0.3)
     m['glass'] = C.pbr('WindowGlass', 'glass', tile=1.1, alpha=True)
@@ -159,11 +174,59 @@ def left_wall_bay(M, yb):
     objs.append(C.rbox('wfield', (0.014, 1.38, 0.40), (-W + 0.006, yb, 0.47), M['wood'], bevel=0.005, segs=2))
     # coat hook on the pillar between windows
     hy = yb + PITCH / 2
-    if hy < BULK - 0.3:
+    if THEME == 'emerald':
+        objs += curtains(M, yb)
+        if hy < BULK - 0.3:
+            objs += wall_lantern(M, hy)
+    elif hy < BULK - 0.3:
         objs.append(C.rbox('hookplate', (0.012, 0.05, 0.09), (-W + 0.006, hy, 1.62), M['brass'], bevel=0.004))
         objs.append(C.tube('hook', (-W + 0.01, hy, 1.64), (-W + 0.075, hy, 1.67), 0.007, M['brass'], segs=8))
         objs.append(C.sphere('hookball', (-W + 0.078, hy, 1.672), 0.012, M['brass'], segs=10, rings=6))
     return objs
+
+
+def curtains(M, yb):
+    """Pair of tied-back velvet drapes either side of a window, with brass tassels."""
+    import bmesh
+    o = []
+    for side in (-1, 1):
+        y0 = yb + side * (WIN_W / 2 + 0.02)
+        bm = bmesh.new()
+        rows, cols = 14, 7
+        verts = []
+        for r in range(rows + 1):
+            z = 1.98 - r * (1.98 - 0.86) / rows
+            tie = math.exp(-((z - 1.22) / 0.16) ** 2)              # pinched at the tie-back
+            width = 0.26 * (1 - 0.55 * tie)
+            row = []
+            for c in range(cols + 1):
+                t = c / cols
+                y = y0 - side * width * t
+                x = -W + 0.07 + 0.025 * math.sin(t * math.pi * 3) + 0.03 * tie
+                row.append(bm.verts.new((x, y, z)))
+            verts.append(row)
+        for r in range(rows):
+            for c in range(cols):
+                f = bm.faces.new((verts[r][c], verts[r][c + 1], verts[r + 1][c + 1], verts[r + 1][c]))
+                f.smooth = True
+        o.append(C._finish('curtain', bm, M['curtain'], 60))
+        ty = y0 - side * 0.12
+        o.append(C.sphere('tassel', (-W + 0.11, ty, 1.2), 0.025, M['brass'], segs=10, rings=6))
+        o.append(C.tube('tasselcord', (-W + 0.11, ty, 1.2), (-W + 0.11, ty, 1.08), 0.012, M['brass'], segs=8))
+    o.append(C.tube('curtainrod', (-W + 0.06, yb - WIN_W / 2 - 0.32, 1.99), (-W + 0.06, yb + WIN_W / 2 + 0.32, 1.99), 0.012, M['brass'], segs=8))
+    return o
+
+
+def wall_lantern(M, y):
+    z = 1.55
+    o = [C.rbox('wl_plate', (0.012, 0.07, 0.14), (-W + 0.006, y, z), M['brass'], bevel=0.004),
+         C.tube('wl_arm', (-W + 0.01, y, z + 0.03), (-W + 0.12, y, z + 0.06), 0.008, M['brass'], segs=8),
+         C.tube('wl_cap', (-W + 0.12, y, z + 0.16), (-W + 0.12, y, z + 0.13), 0.045, M['brass'], segs=12),
+         C.tube('wl_glass', (-W + 0.12, y, z + 0.13), (-W + 0.12, y, z + 0.02), 0.035, M['lantern'], segs=12),
+         C.tube('wl_base', (-W + 0.12, y, z + 0.02), (-W + 0.12, y, z - 0.01), 0.04, M['brass'], segs=12)]
+    for s in (-1, 1):
+        C.marker(f'WLAMP_{s:+d}_{y:+.2f}', (s * (-W + 0.2), s * y, z + 0.08), props={'kind': 'wall_lamp'})
+    return o
 
 
 def left_wall_run(M):
@@ -301,6 +364,10 @@ def bulkhead_front(M):
         objs.append(C.shape('bpanel', C.rounded_rect(pw, 0.58, 0.05, 4, cx, 0.47),
                             [C.rounded_rect(pw - 0.14, 0.44, 0.03, 4, cx, 0.47)],
                             depth=0.03, bevel=0.007, mat=M['trim'], matrix=at(BULK - 0.012)))
+        if THEME == 'emerald' and s < 0:
+            objs.append(C.rbox('posterframe', (pw - 0.04, 0.025, 0.74), (cx, BULK - 0.012, 1.36), M['brass'], bevel=0.006))
+            objs.append(C.rbox('PosterFace', (pw - 0.12, 0.006, 0.66), (cx, BULK - 0.026, 1.36), M['poster'], tags=('poster',)))
+            continue
         objs.append(C.shape('mframe', C.rounded_rect(pw - 0.02, 0.72, 0.14, 8, cx, 1.36),
                             [C.rounded_rect(pw - 0.12, 0.62, 0.10, 8, cx, 1.36)],
                             depth=0.035, bevel=0.008, mat=M['brass'], matrix=at(BULK - 0.014)))
@@ -449,7 +516,8 @@ def panel_spots():
 # -------------------------------------------------------------------- build
 def build():
     M = materials()
-    place_benches(M)
+    if BENCHES:
+        place_benches(M)
     left = left_wall_run(M) + emergency_handle(M)
     C.mirror_copy_180(left)
     ceiling(M)
@@ -461,12 +529,15 @@ def build():
             o['tags'] = ['wc_B']
         if 'wclamp_A' in o.get('tags', []):
             o['tags'] = ['wclamp_B']
-    panel_spots()
+    if BENCHES:
+        panel_spots()
     front = bulkhead_front(M) + vestibule_front(M)
     rear = C.mirror_copy_180(front)
     for o in rear:
         if 'door_front' in o.get('tags', []):
             o['tags'] = ['door_rear']
+        elif 'poster' in o.get('tags', []):
+            o['tags'] = ['poster_r']
     # rear copies of the front-end markers (rotated 180 degrees about Z)
     for e in [o for o in C.bpy.context.scene.objects if o.type == 'EMPTY']:
         if e.name.startswith(('COL_bulk', 'COL_gang', 'DOOR_FRONT', 'EXT_DOOR', 'SIGN_FRONT', 'COL_wc_A', 'WC_A', 'SPAWN_PANEL_WC_A', 'SPAWN_PANEL_VEST')):

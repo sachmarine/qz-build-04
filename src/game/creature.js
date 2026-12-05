@@ -1,4 +1,4 @@
-// THE MOURNER — behaviour. The model and its animations come from creature.glb.
+// THE HOLLOW — behaviour. The model and its animations come from creature.glb.
 //
 // Learnable rules (what the player can figure out):
 //   * It only HUNTS when your attention bar is full. Below that it wanders, then
@@ -60,13 +60,23 @@ export class Creature {
     this.current = name;
   }
 
-  busy() { return ['notice', 'stunned', 'toDoor', 'rattle', 'force', 'linger', 'leave', 'lunge'].includes(this.state); }
+  busy() { return ['outside', 'notice', 'stunned', 'toDoor', 'rattle', 'force', 'linger', 'leave', 'lunge'].includes(this.state); }
 
   /** Called by the game when the attention stage changes (ignored while busy at a door). */
   setMode(mode, noiseZ) {
     if (this.busy()) return;
     if (mode === 'investigate') this.noiseZ = noiseZ;
     if (mode !== this.state) { this.state = mode; this.target = null; this.pause = 0; }
+  }
+
+  /** Waiting behind the door at the back of the train (between carriages). */
+  hold(z) { this.root.position.set(0, 0, z); this.root.visible = false; this.state = 'outside'; this.target = null; this.wc = null; }
+
+  /** Bursts through the rear door and starts searching where it last heard you. */
+  breakIn(z, noiseZ) {
+    this.root.position.set(0, 0, z); this.root.visible = true;
+    this.yaw = Math.PI; this.root.rotation.y = this.yaw;
+    this.state = 'investigate'; this.noiseZ = noiseZ; this.target = null;
   }
 
   /** It has spotted you: a split-second freeze (your warning), then it charges. */
@@ -100,7 +110,8 @@ export class Creature {
   /** g: {player, zMin, zMax, doors, esc, forceChance(), lingerChance, onCatch(), pan(pos)} */
   update(dt, g) {
     this.mixer?.update(dt);
-    if (this.state === 'lunge' || !g.player) return;
+    if (this.dropT > 0) this.dropT -= dt;
+    if (this.state === 'lunge' || this.state === 'outside' || !g.player) return;
     const p = this.root.position;
     const P = g.player;
     const dist = Math.hypot(P.x - p.x, P.z - p.z);
@@ -149,7 +160,7 @@ export class Creature {
       }
       case 'hunt':
         this.target = new THREE.Vector3(Math.abs(P.z - p.z) < 1.6 ? P.x : 0, 0, P.z);
-        speed = g.huntSpeed || SPEED.hunt * Math.sqrt(g.esc);
+        speed = (g.huntSpeed || SPEED.hunt * Math.sqrt(g.esc)) * (this.dropT > 0 ? 0.25 : 1);
         if (dist < 0.85) return g.onCatch();
         break;
       case 'toDoor':
@@ -205,8 +216,21 @@ export class Creature {
       }
       this.stepAcc += step;
       const stride = this.state === 'hunt' ? 0.55 : speed > 2.5 ? 1.1 : 0.7;
-      if (this.stepAcc > stride) { this.stepAcc = 0; this.sfx.creatureStep(dist, g.pan(p)); }
-      if (this.state === 'hunt') this.play('Crawl', speed / 3.6);
+      if (this.stepAcc > stride) {
+        this.stepAcc = 0;
+        const L = g.listener || P;          // volume = distance to YOU (the camera), not to where it thinks you are
+        this.sfx.creatureStep(Math.hypot(L.x - p.x, L.z - p.z), g.pan(p));
+      }
+      if (this.state === 'hunt') {
+        if (this.current !== 'Crawl') {               // dropping onto all fours: bones crack, a short contorted pause
+          const L = g.listener || P;
+          const dd = Math.hypot(L.x - p.x, L.z - p.z);
+          this.sfx.growl(dd, g.pan(p));                // every chase starts with a growl
+          this.sfx.boneCrack(dd, g.pan(p));
+          this.dropT = 0.45;
+        }
+        this.play('Crawl', speed / 3.6);
+      }
       else if (speed > 2.5) this.play('Run', speed / 3.3);
       else this.play('Walk', speed / 1.1);
     } else {
@@ -222,7 +246,13 @@ export class Creature {
     const p = this.root.position;
     this.pace = 0.8 + Math.random() * 0.45;
     let z;
-    for (let i = 0; i < 10; i++) {
+    const cars = Math.round((g.zMax - g.zMin) / 15);
+    const you = g.listener ? Math.round(-g.listener.z / 15) : -1;
+    if (cars > 1 && you >= 0 && Math.random() < 0.5) {
+      // patrol: wanders off to a car you're NOT in, so you get windows to search
+      let car; do car = Math.floor(Math.random() * cars); while (car === you);
+      z = -car * 15 + (Math.random() - 0.5) * 11;
+    } else for (let i = 0; i < 10; i++) {
       z = p.z + (Math.random() < 0.5 ? -1 : 1) * (2.5 + Math.random() * 9);
       if (z > g.zMin + 1 && z < g.zMax - 1) break;
     }

@@ -85,18 +85,23 @@ def wood(n=1024, seed=1, dark='#1c0d07', mid='#3a1b0e', light='#5e3119'):
     return dict(color=col, rough=np.clip(rough, 0, 1), metal=np.zeros_like(u), height=height, hstrength=0.55)
 
 
-def velvet(n=512, seed=10, base='#5a1320', worn='#7a3a40'):
+def velvet(n=512, seed=10, tone='#5a1320', worn='#7a3a40', damask=0.0):
     """Burgundy upholstery: weave + crushed-pile patches + wear."""
     u, v = coords(n)
     weave = (0.5 + 0.5 * np.sin(2 * np.pi * u * n / 4)) * (0.5 + 0.5 * np.sin(2 * np.pi * v * n / 4))
     pile = fbm(n, 1.6, seed)
     crush = fbm(n, 2.4, seed + 1, (1, 2.5))
     wear = smoothstep(0.6, 0.9, fbm(n, 3.0, seed + 2))
-    col = hexc(base) * (0.8 + 0.35 * pile[..., None] + 0.15 * (crush[..., None] - 0.5))
+    col = hexc(tone) * (0.8 + 0.35 * pile[..., None] + 0.15 * (crush[..., None] - 0.5))
     col = lerp(col, hexc(worn), 0.55 * wear)
     col = col * (0.93 + 0.07 * weave[..., None])
     stains = smoothstep(0.78, 0.95, fbm(n, 2.2, seed + 3))
     col = col * (1 - 0.3 * stains[..., None])
+    if damask:   # subtle repeating damask motif woven into the pile
+        d = np.abs(np.sin(2 * np.pi * (u * 4 + 0.25 * np.sin(2 * np.pi * v * 4)))) * np.abs(np.sin(2 * np.pi * (v * 4 + 0.25 * np.sin(2 * np.pi * u * 4))))
+        motif = smoothstep(0.55, 0.75, d)
+        col = col * (1 - damask * 0.35 * motif[..., None])
+        pile = pile + damask * 0.4 * motif
     rough = 0.82 + 0.1 * pile - 0.12 * wear
     height = 0.35 * weave + 0.5 * pile + 0.3 * crush
     return dict(color=np.clip(col, 0, 1), rough=np.clip(rough, 0, 1), metal=np.zeros_like(u), height=height, hstrength=0.8)
@@ -131,22 +136,23 @@ def floor_planks(n=1024, seed=20, planks=8):
     return dict(color=np.clip(col, 0, 1), rough=np.clip(rough, 0, 1), metal=np.zeros_like(u), height=height, hstrength=1.5)
 
 
-def carpet_runner(n=512, seed=30):
+def carpet_runner(n=512, seed=30, tone='#4b1219', border='#8a6a3a', band='#2a0a0e', motifc='#6e2a26'):
     """Aisle runner. V runs across the runner's width (0..1), U along its length."""
     u, v = coords(n)
-    base = hexc('#4b1219')
-    border = hexc('#8a6a3a')
+    base = hexc(tone)
+    border = hexc(border)
     pile = fbm(n, 1.4, seed)
     edge = np.minimum(v, 1 - v)
     stripe = smoothstep(0.075, 0.07, edge) * smoothstep(0.035, 0.04, edge)
+    band_c = band
     band = 1 - smoothstep(0.03, 0.035, edge)
     # simple repeating diamond motif in the centre field
     dm = np.abs(((u * 8) % 1) - 0.5) + np.abs(((v * 3) % 1) - 0.5)
     motif = smoothstep(0.47, 0.44, dm) * smoothstep(0.38, 0.41, dm) * (edge > 0.1)
     col = base * (0.75 + 0.45 * pile[..., None])
     col = lerp(col, border * 0.8, 0.85 * stripe)
-    col = lerp(col, hexc('#2a0a0e'), 0.9 * band)
-    col = lerp(col, hexc('#6e2a26'), 0.45 * motif)
+    col = lerp(col, hexc(band_c), 0.9 * band)
+    col = lerp(col, hexc(motifc), 0.45 * motif)
     walk = smoothstep(0.15, 0.0, np.abs(v - 0.5) - 0.12) * smoothstep(0.35, 0.75, fbm(n, 2.5, seed + 1, (4, 1)))
     col = lerp(col, hexc('#4a3a35'), 0.5 * walk)
     rough = 0.9 + 0.08 * pile
@@ -254,6 +260,34 @@ def skin(n=512, seed=100):
                 height=0.4 * pores + 0.5 * vein + 0.3 * mottle, hstrength=0.8)
 
 
+def tar(n=512, seed=120):
+    """The Hollow's body: oily black, wet bronze streaks running downward."""
+    u, v = coords(n)
+    drip = fbm(n, 2.2, seed, (1, 5))
+    mottle = fbm(n, 2.6, seed + 1)
+    streak = smoothstep(0.62, 0.9, drip)
+    col = hexc('#0b0908') * (0.8 + 0.5 * mottle[..., None])
+    col = lerp(col, hexc('#3b2614'), 0.55 * streak)
+    rough = 0.42 - 0.22 * streak + 0.15 * mottle
+    return dict(color=np.clip(col, 0, 1), rough=np.clip(rough, 0, 1), metal=np.zeros_like(u),
+                height=0.7 * drip + 0.3 * mottle, hstrength=1.2)
+
+
+def bone(n=512, seed=130):
+    """The Hollow's mask: old yellowed bone, hairline cracks, grime in the cracks."""
+    u, v = coords(n)
+    mottle = fbm(n, 2.4, seed)
+    crack = smoothstep(0.965, 0.995, 1 - np.abs(fbm(n, 1.8, seed + 1, (1, 1.6)) - 0.5) * 2)
+    grime = smoothstep(0.55, 0.9, fbm(n, 2.0, seed + 2))
+    col = lerp(hexc('#857760'), hexc('#564b3a'), mottle)
+    col = lerp(col, hexc('#2e241a'), 0.75 * grime)
+    col = col * (0.55 + 0.45 * v[..., None])        # stained darker toward the chin
+    col = lerp(col, hexc('#120d08'), 0.9 * crack)
+    rough = 0.38 + 0.3 * grime + 0.3 * crack
+    return dict(color=np.clip(col, 0, 1), rough=np.clip(rough, 0, 1), metal=np.zeros_like(u),
+                height=0.4 * mottle - 0.8 * crack, hstrength=1.0)
+
+
 # ---------------------------------------------------------------- utilities
 def normal_from_height(h, strength=1.0):
     n = h.shape[0]
@@ -264,6 +298,6 @@ def normal_from_height(h, strength=1.0):
     return np.stack([nx / ln, ny / ln, nz / ln], axis=-1) * 0.5 + 0.5
 
 
-GENERATORS = dict(wood=wood, velvet=velvet, floor=floor_planks, carpet=carpet_runner,
+GENERATORS = dict(tar=tar, bone=bone, wood=wood, velvet=velvet, floor=floor_planks, carpet=carpet_runner,
                   ceiling=ceiling_paint, brass=brass, iron=iron, linen=linen, glass=rain_glass,
                   shroud=shroud, skin=skin)
