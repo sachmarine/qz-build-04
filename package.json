@@ -1,0 +1,13 @@
+{
+  "name": "the-last-train",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/server.mjs dev",
+    "stable": "node tools/server.mjs stable",
+    "build": "node tools/build.mjs --preview",
+    "snapshot": "node tools/snapshot.mjs"
+  },
+  "dependencies": { "three": "0.181.0" }
+}

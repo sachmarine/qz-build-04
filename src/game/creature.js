@@ -1,0 +1,246 @@
+// THE MOURNER — behaviour. The model and its animations come from creature.glb.
+//
+// Learnable rules (what the player can figure out):
+//   * It only HUNTS when your attention bar is full. Below that it wanders, then
+//     investigates noises, then stalks at a distance — each stage has warnings
+//     (lamps stutter near it, footsteps, heartbeat).
+//   * It is faster than your walk, slower than your sprint.
+//   * It stoops to fit through doorways — slower there.
+//   * If it SEES you hide it comes to the door. Otherwise it usually doesn't know.
+import * as THREE from 'three';
+
+const SPEED = { wander: 1.0, investigate: 1.4, stalk: 1.8, hunt: 3.35, toDoorSaw: 3.0, toDoor: 1.3, leave: 1.3 };
+
+export class Creature {
+  constructor(scene, sfx) {
+    this.scene = scene;
+    this.sfx = sfx;
+    this.root = new THREE.Group();
+    this.root.name = 'MournerRoot';
+    scene.add(this.root);
+    this.mixer = null;
+    this.actions = {};
+    this.current = null;
+    this.state = 'wander';
+    this.yaw = 0;
+    this.stepAcc = 0;
+    this.squash = 1;
+  }
+
+  setModel(gltf) {
+    if (this.model) this.root.remove(this.model);
+    this.model = gltf.scene;
+    this.model.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
+    this.root.add(this.model);
+    this.mixer = new THREE.AnimationMixer(this.model);
+    this.actions = {};
+    for (const clip of gltf.animations) this.actions[clip.name] = this.mixer.clipAction(clip);
+    const cur = this.current; this.current = null;
+    this.play(cur || 'Idle');
+  }
+
+  get pos() { return this.root.position; }
+  get forward() { return new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw)); }
+
+  reset(z) {
+    this.root.position.set(0, 0, z);
+    this.state = 'wander'; this.target = null; this.pause = 1; this.timer = 0; this.wc = null;
+    this.look = 0; this.glance = 4; this.pace = 1; this.yaw = Math.PI; this.root.rotation.y = this.yaw;
+    this.root.visible = true;
+  }
+
+  play(name, timeScale = 1) {
+    const a = this.actions[name];
+    if (!a) return;
+    a.timeScale = timeScale;
+    if (this.current === name) return;
+    const prev = this.actions[this.current];
+    a.reset().setEffectiveWeight(1).fadeIn(0.3).play();
+    if (prev) prev.fadeOut(0.3);
+    this.current = name;
+  }
+
+  busy() { return ['notice', 'stunned', 'toDoor', 'rattle', 'force', 'linger', 'leave', 'lunge'].includes(this.state); }
+
+  /** Called by the game when the attention stage changes (ignored while busy at a door). */
+  setMode(mode, noiseZ) {
+    if (this.busy()) return;
+    if (mode === 'investigate') this.noiseZ = noiseZ;
+    if (mode !== this.state) { this.state = mode; this.target = null; this.pause = 0; }
+  }
+
+  /** It has spotted you: a split-second freeze (your warning), then it charges. */
+  notice(secs) { if (this.state === 'hunt' || this.busy()) return; this.state = 'notice'; this.timer = secs; this.target = null; }
+
+  /** The override's light surge: it recoils, then comes for you. */
+  stun(secs) { this.state = 'stunned'; this.timer = secs; this.target = null; this.wc = null; }
+
+  goToDoor(wc, saw) {
+    this.state = 'toDoor'; this.wc = wc; this.saw = saw; this.target = null;
+  }
+
+  /** Back off after a door visit: always toward the REAR of the train (away from the exit),
+   *  10-18 m behind where it was. */
+  leave(fromZ, g) {
+    this.state = 'leave';
+    const z = Math.min(g.zMax - 1.5, fromZ + 10 + Math.random() * 8);
+    this.target = new THREE.Vector3(0, 0, z);
+    this.wc = null;
+  }
+
+  lunge(camera) {
+    this.state = 'lunge';
+    const f = new THREE.Vector3(); camera.getWorldDirection(f); f.y = 0; f.normalize();
+    this.root.position.set(camera.position.x + f.x * 1.05, 0, camera.position.z + f.z * 1.05);
+    this.yaw = Math.atan2(-f.x, -f.z);
+    this.root.rotation.y = this.yaw;
+    this.play('Run', 1.6);
+  }
+
+  /** g: {player, zMin, zMax, doors, esc, forceChance(), lingerChance, onCatch(), pan(pos)} */
+  update(dt, g) {
+    this.mixer?.update(dt);
+    if (this.state === 'lunge' || !g.player) return;
+    const p = this.root.position;
+    const P = g.player;
+    const dist = Math.hypot(P.x - p.x, P.z - p.z);
+    let speed = 0, face = null;
+
+    switch (this.state) {
+      case 'notice':
+        face = P;
+        if ((this.timer -= dt) <= 0) { this.state = 'hunt'; this.target = null; }
+        break;
+      case 'stunned':
+        face = P;
+        if ((this.timer -= dt) <= 0) { this.state = 'hunt'; this.target = null; }
+        break;
+      case 'wander': {
+        // short, unpredictable walks: stops, glances back, steps into seat bays, changes its mind
+        if (this.look > 0) {                       // looking back over its shoulder
+          this.look -= dt; speed = 0;
+          face = { x: p.x - Math.sin(this.lookYaw), z: p.z - Math.cos(this.lookYaw) };
+          break;
+        }
+        if (!this.target || Math.hypot(this.target.x - p.x, this.target.z - p.z) < 0.3) {
+          if (this.target) {
+            this.target = null; this.pause = 1 + Math.random() * 3;
+            if (Math.random() < 0.35) this.startLook();
+          }
+          if ((this.pause -= dt) <= 0) this.target = this.pickWanderTarget(g);
+        } else if ((this.glance -= dt) <= 0) {
+          this.glance = 2.5 + Math.random() * 3.5;           // it checks behind itself often
+          if (Math.random() < 0.6) this.startLook();
+          else if (Math.random() < 0.25) this.target = this.pickWanderTarget(g);   // changes its mind
+        }
+        speed = this.target ? SPEED.wander * this.pace * g.esc : 0;
+        break;
+      }
+      case 'investigate':
+        if (!this.target) this.target = new THREE.Vector3(0, 0, this.noiseZ ?? P.z);
+        if (Math.abs(this.target.z - p.z) < 0.4) { speed = 0; face = P; }
+        else speed = SPEED.investigate * g.esc;
+        break;
+      case 'stalk': {
+        const side = Math.sign(p.z - P.z) || 1;
+        this.target = new THREE.Vector3(0, 0, THREE.MathUtils.clamp(P.z + side * 7, g.zMin, g.zMax));
+        if (Math.abs(this.target.z - p.z) < 0.6) { speed = 0; face = P; } else speed = SPEED.stalk * g.esc;
+        break;
+      }
+      case 'hunt':
+        this.target = new THREE.Vector3(Math.abs(P.z - p.z) < 1.6 ? P.x : 0, 0, P.z);
+        speed = g.huntSpeed || SPEED.hunt * Math.sqrt(g.esc);
+        if (dist < 0.85) return g.onCatch();
+        break;
+      case 'toDoor':
+        this.target = this.wc.standPos.clone();
+        speed = this.saw ? SPEED.toDoorSaw : SPEED.toDoor;
+        if (Math.hypot(this.target.x - p.x, this.target.z - p.z) < 0.25) {
+          this.state = 'rattle'; this.timer = 2.4; this.rattleTick = 0;
+        }
+        break;
+      case 'rattle':
+      case 'force': {
+        face = this.wc.doorFace;
+        const violent = this.state === 'force';
+        this.timer -= dt;
+        if ((this.rattleTick -= dt) <= 0) { this.sfx.rattle(violent); this.rattleTick = violent ? 0.45 : 0.75; }
+        this.wc.door.rotation.y = this.wc.baseRot + (Math.random() - 0.5) * (violent ? 0.1 : 0.03);
+        if (this.timer <= 0) {
+          this.wc.door.rotation.y = this.wc.baseRot;
+          if (this.state === 'force') { this.leave(p.z, g); break; }
+          const r = Math.random(), fc = g.forceChance();
+          if (r < fc) { this.state = 'force'; this.timer = 3.2; }
+          else if (r < fc + g.lingerChance) { this.state = 'linger'; this.timer = 5 + Math.random() * 4; }
+          else this.leave(p.z, g);
+        }
+        break;
+      }
+      case 'linger':
+        face = this.wc.doorFace;
+        if ((this.timer -= dt) <= 0) this.leave(p.z, g);
+        break;
+      case 'leave':
+        speed = SPEED.leave;
+        if (Math.abs(this.target.z - p.z) < 0.5) { this.state = 'wander'; this.target = null; this.pause = 2; }
+        break;
+    }
+
+    // doorways: it folds itself down to fit through, and slows
+    let nearDoor = false;
+    if (this.state !== 'hunt') for (const d of g.doors) if (Math.abs(d.pos.z - p.z) < 0.9 && Math.abs(p.x) < 0.6) { nearDoor = true; break; }
+    this.squash += ((nearDoor ? 0.8 : 1) - this.squash) * Math.min(1, dt * 6);
+    this.root.scale.set(1, this.squash, 1);
+    if (nearDoor) speed *= 0.7;
+
+    // movement
+    if (speed > 0 && this.target) {
+      const dx = this.target.x - p.x, dz = this.target.z - p.z;
+      const len = Math.hypot(dx, dz);
+      const step = Math.min(speed * dt, len);
+      if (len > 1e-4) {
+        p.x += (dx / len) * step;
+        p.z += (dz / len) * step;
+        this.turnTo(Math.atan2(dx, dz), dt, 6);
+      }
+      this.stepAcc += step;
+      const stride = this.state === 'hunt' ? 0.55 : speed > 2.5 ? 1.1 : 0.7;
+      if (this.stepAcc > stride) { this.stepAcc = 0; this.sfx.creatureStep(dist, g.pan(p)); }
+      if (this.state === 'hunt') this.play('Crawl', speed / 3.6);
+      else if (speed > 2.5) this.play('Run', speed / 3.3);
+      else this.play('Walk', speed / 1.1);
+    } else {
+      if (face) this.turnTo(Math.atan2(face.x - p.x, face.z - p.z), dt, 4);
+      if (this.state === 'stunned') this.play('Rattle', 2.6);          // convulsing, arms up against the light
+      else this.play(this.state === 'rattle' || this.state === 'force' ? 'Rattle' : 'Idle', this.state === 'force' ? 1.7 : 1);
+    }
+  }
+
+  startLook() { this.look = 1.2 + Math.random() * 1.3; this.lookYaw = this.yaw; }
+
+  pickWanderTarget(g) {
+    const p = this.root.position;
+    this.pace = 0.8 + Math.random() * 0.45;
+    let z;
+    for (let i = 0; i < 10; i++) {
+      z = p.z + (Math.random() < 0.5 ? -1 : 1) * (2.5 + Math.random() * 9);
+      if (z > g.zMin + 1 && z < g.zMax - 1) break;
+    }
+    z = THREE.MathUtils.clamp(z, g.zMin + 1, g.zMax - 1);
+    let x = 0;
+    if (Math.random() < 0.2) {                  // lean into a seat bay, as if searching it
+      const c = Math.round(z / 15) * 15;        // carriage centre
+      const k = THREE.MathUtils.clamp(Math.round((z - c) / 1.9), -2, 2);   // middle bays only (ends have washrooms)
+      z = c + k * 1.9;
+      x = (Math.random() < 0.5 ? -1 : 1) * 0.5;
+    }
+    return new THREE.Vector3(x, 0, z);
+  }
+
+  turnTo(yaw, dt, rate) {
+    let d = yaw - this.yaw;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    this.yaw += d * Math.min(1, dt * rate);
+    this.root.rotation.y = this.yaw;
+  }
+}

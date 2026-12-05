@@ -1,0 +1,155 @@
+// Procedural sound effects (Web Audio). No audio files needed.
+// These are functional placeholders for the real sound design milestone.
+export class Sfx {
+  constructor() { this.ctx = null; }
+
+  start() {
+    if (this.ctx) return;
+    const ctx = (this.ctx = new (window.AudioContext || window.webkitAudioContext)());
+    this.master = ctx.createGain(); this.master.gain.value = 0.8; this.master.connect(ctx.destination);
+    const len = ctx.sampleRate * 2;
+    this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = this.noise.getChannelData(0);
+    let b = 0;
+    for (let i = 0; i < len; i++) { const w = Math.random() * 2 - 1; b = (b + 0.02 * w) / 1.02; d[i] = i % 2 ? w : b * 3.5; }
+    // train rumble bed
+    this.rumble = this.loopNoise(140, 0.16);
+    // continuous layers whose volume the game sets each frame
+    this.breath = this.loopNoise(900, 0, 'bandpass');
+    this.hum = ctx.createGain(); this.hum.gain.value = 0; this.hum.connect(this.master);
+    for (const f of [50, 100, 150]) { const o = ctx.createOscillator(); o.frequency.value = f; const g = ctx.createGain(); g.gain.value = 1 / f * 20; o.connect(g).connect(this.hum); o.start(); }
+    this.nextClack = 0;
+    this.nextBeat = 0;
+  }
+
+  loopNoise(freq, gain, type = 'lowpass') {
+    const src = this.ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
+    const f = this.ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq;
+    const g = this.ctx.createGain(); g.gain.value = gain;
+    src.connect(f).connect(g).connect(this.master); src.start();
+    return g;
+  }
+
+  burst({ freq = 400, q = 1, type = 'lowpass', gain = 0.5, dur = 0.15, delay = 0, pan = 0 }) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + delay;
+    const src = this.ctx.createBufferSource(); src.buffer = this.noise;
+    const f = this.ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const p = this.ctx.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, pan));
+    src.connect(f).connect(g).connect(p).connect(this.master);
+    src.start(t, Math.random()); src.stop(t + dur + 0.05);
+  }
+
+  tone(freqs, { type = 'sawtooth', gain = 0.12, dur = 2, cutoff = 900, slide = 1 }) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const f = this.ctx.createBiquadFilter(); f.frequency.value = cutoff;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + 0.04); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    f.connect(g).connect(this.master);
+    for (const fr of freqs) {
+      const o = this.ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(fr, t);
+      o.frequency.exponentialRampToValueAtTime(fr * slide, t + dur);
+      o.connect(f); o.start(t); o.stop(t + dur + 0.1);
+    }
+  }
+
+  // ---- named effects
+  creatureStep(dist, pan) {
+    const v = Math.max(0, 1 - dist / 15);          // audible from about one carriage away
+    if (v <= 0) return;
+    const g = 2.2 * Math.pow(v, 1.2);              // louder the closer it is, fading as it walks away
+    this.burst({ freq: 150, gain: g, dur: 0.28, pan });                                  // heavy thud
+    this.burst({ freq: 700, q: 2, type: 'bandpass', gain: g * 0.45, dur: 0.09, pan });    // wooden floor knock
+    this.burst({ freq: 2600, q: 3, type: 'bandpass', gain: g * 0.12, dur: 0.05, delay: 0.03, pan }); // creak
+  }
+  rattle(violent = false) {
+    for (let i = 0; i < (violent ? 7 : 4); i++) {
+      this.burst({ freq: 1800 + Math.random() * 1500, q: 6, type: 'bandpass', gain: violent ? 0.9 : 0.6, dur: 0.07, delay: i * 0.09 });
+      this.burst({ freq: 120, gain: violent ? 0.8 : 0.3, dur: 0.12, delay: i * 0.09 });
+    }
+  }
+  surge() {
+    this.tone([55, 110, 220, 440], { type: 'square', gain: 0.18, dur: 1.4, cutoff: 3000, slide: 1.8 });
+    this.burst({ freq: 5000, q: 1, type: 'highpass', gain: 0.5, dur: 0.6 });
+    this.tone([620, 655, 900], { gain: 0.12, dur: 2.5, cutoff: 2500, slide: 0.6 });      // its shriek
+  }
+  /** Washroom time limit: beeps at 3, 2, 1 and a harsher tone at 0. */
+  countdown(n) {
+    if (n > 0) this.tone([n === 1 ? 1175 : 880], { type: 'sine', gain: 0.25, dur: 0.25, cutoff: 4000 });
+    else this.tone([440, 466], { type: 'square', gain: 0.18, dur: 0.6, cutoff: 2000 });
+  }
+  doorOpen() { this.burst({ freq: 1400, q: 5, type: 'bandpass', gain: 0.25, dur: 0.08 }); this.tone([180, 240], { type: 'triangle', gain: 0.05, dur: 0.6, cutoff: 900, slide: 1.35 }); }
+  doorClose() { this.burst({ freq: 300, gain: 0.6, dur: 0.25 }); this.burst({ freq: 2500, q: 4, type: 'bandpass', gain: 0.3, dur: 0.05, delay: 0.05 }); }
+  sting() { this.tone([110, 116.5, 164.8, 233], { gain: 0.16, dur: 3.5, cutoff: 1400, slide: 0.94 }); }
+  death() { this.tone([70, 74, 103.8], { gain: 0.3, dur: 4, cutoff: 600, slide: 0.5 }); this.burst({ freq: 900, gain: 1, dur: 0.6 }); }
+  win() { this.tone([220, 277, 330, 440], { type: 'sine', gain: 0.12, dur: 5, cutoff: 3000 }); }
+  lever() { this.burst({ freq: 200, gain: 0.8, dur: 0.4 }); this.burst({ freq: 3000, q: 8, type: 'bandpass', gain: 0.4, dur: 0.1, delay: 0.12 }); }
+
+  /** Chase music: a driving low ostinato (half-step motif), metallic hits and a screeching cluster. */
+  setChase(on) {
+    if (!this.ctx || on === this.chasing) return;
+    this.chasing = on;
+    if (on) { this.beat = 0; this.nextNote = this.ctx.currentTime + 0.05; }
+  }
+
+  chaseMusic() {
+    const ctx = this.ctx, step = 60 / 152 / 2;           // 8th notes at 152 bpm
+    while (this.nextNote < ctx.currentTime + 0.12) {
+      const t = this.nextNote, i = this.beat % 16;
+      const motif = [55, 55, 58.27, 55, 55, 55, 61.74, 58.27];
+      this.note(motif[i % 8], t, step * 0.9, i % 4 === 0 ? 0.32 : 0.2);
+      if (i % 8 === 0) this.hit(t, 0.7);
+      if (i % 8 === 4) this.hit(t, 0.35);
+      if (i === 0 && (this.beat / 16) % 2 === 0) this.screech(t);
+      this.nextNote += step; this.beat++;
+    }
+  }
+
+  note(f, t, dur, gain) {
+    const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f;
+    const o2 = this.ctx.createOscillator(); o2.type = 'square'; o2.frequency.value = f * 2.005;
+    const flt = this.ctx.createBiquadFilter(); flt.frequency.setValueAtTime(900, t); flt.frequency.exponentialRampToValueAtTime(160, t + dur);
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(flt); o2.connect(flt); flt.connect(g).connect(this.master);
+    o.start(t); o2.start(t); o.stop(t + dur); o2.stop(t + dur);
+  }
+
+  hit(t, gain) {
+    const d = t - this.ctx.currentTime;
+    this.burst({ freq: 90, gain, dur: 0.3, delay: Math.max(0, d) });
+    this.burst({ freq: 4200, q: 9, type: 'bandpass', gain: gain * 0.5, dur: 0.18, delay: Math.max(0, d) });
+  }
+
+  screech(t) {
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.07, t + 1.2); g.gain.linearRampToValueAtTime(0, t + 3);
+    const flt = this.ctx.createBiquadFilter(); flt.type = 'bandpass'; flt.frequency.value = 2400; flt.Q.value = 2;
+    flt.connect(g).connect(this.master);
+    for (const f of [1244, 1318, 1396]) {
+      const o = this.ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f, t); o.frequency.linearRampToValueAtTime(f * 0.94, t + 3);
+      o.connect(flt); o.start(t); o.stop(t + 3.05);
+    }
+  }
+
+  /** Called every frame. */
+  update(dt, { attention = 0, exhausted = 0, panelDist = 99, moving = 0 }) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.chasing) this.chaseMusic();
+    this.breath.gain.setTargetAtTime(exhausted ? 0.35 * (0.6 + 0.4 * Math.sin(t * 5)) : 0, t, 0.05);
+    this.hum.gain.setTargetAtTime(Math.max(0, 1 - panelDist / 7) * 0.5, t, 0.1);
+    if (t > this.nextClack) {          // rail joints
+      this.burst({ freq: 220, gain: 0.25, dur: 0.12 }); this.burst({ freq: 220, gain: 0.2, dur: 0.12, delay: 0.16 });
+      this.nextClack = t + 1.25 + Math.random() * 0.1;
+    }
+    if (attention > 75 && t > this.nextBeat) {   // heartbeat
+      const v = 0.35 + 0.5 * (attention - 75) / 25;
+      this.tone([48], { type: 'sine', gain: v, dur: 0.18, cutoff: 200 });
+      setTimeout(() => this.tone([44], { type: 'sine', gain: v * 0.8, dur: 0.2, cutoff: 200 }), 170);
+      this.nextBeat = t + (attention >= 100 ? 0.42 : 0.8);
+    }
+  }
+}

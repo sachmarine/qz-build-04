@@ -1,0 +1,6 @@
+blender/.cache/
+stable/
+stable_previous/
+*.tmp.glb
+__pycache__/
+node_modules/
