@@ -29,6 +29,7 @@ const TUNE = {
   // playable: how many carriages are actually playable for now. Past that, the run stops on the
   // 'CARRIAGE n/7' screen. Raise it to switch the later carriages on (they're already built).
   run: { carriages: 7, playable: 2, breach: 15, escPerLevel: 0.12 },
+  c1: { time: 900 },                                                  // carriage 1: 15 minutes, then it knows where you are
   c2: { time: 900, searchNoise: 16, quietNoise: 2, easeTime: 1.4, wrongNoise: 45, lock: 20, aggroStep: 0.03, aggroMax: 0.3,
         // carriage 2: the Mourner sees MOVEMENT. How far away it can spot you (m):
         sight: { still: 10, crouchStill: 4, crouchWalk: 8, walk: 12, sprint: 22, flash: 5, booth: 0.5, boothLit: 3, path: 8, pathStand: 14, pathCos: 0.9 } },               // carriages per run, seconds before it breaks in
@@ -218,7 +219,7 @@ function resetGame() {
   for (const id of ['#doc', '#notebook', '#relayUI', '#c2timer']) $(id).classList.add('hidden');
   emergency.intensity = 0;
   ambient.intensity = level === 2 ? 0.05 : 0.25;          // carriage 2 is darker: the flashlight matters
-  state.graceT = 0; state.ease = null; state.relayCheck = false; state.scareT = nextScare();
+  state.graceT = 0; state.ease = null; state.relayCheck = false; state.c1time = TUNE.c1.time; state.scareT = nextScare();
   if (level === 2) { c2.reset(); state.c2time = TUNE.c2.time; tunnel.setRoute(1); }
   if (level > 1) startBreach();
 }
@@ -359,7 +360,12 @@ function nextCarriage() {
 addEventListener('keydown', e => {
   if (e.isTrusted && padMode && state.playing) { padMode = false; say(controlsHint()); }   // keyboard used: hints switch back
   if (e.code.startsWith('Arrow')) e.preventDefault();
+  if (!$('#story').classList.contains('hidden')) {                  // reading the story: the game waits
+    if (!e.repeat && ['Enter', 'Escape', 'Space', 'KeyE'].includes(e.code) || (storyMode === 'brief' && e.code === 'KeyS')) closeStory();
+    return;
+  }
   if (!$('#phones').classList.contains('hidden')) { if (!e.repeat) beginPlay(); return; }   // any key starts
+  if (e.code === 'KeyS' && !e.repeat && !$('#c2intro').classList.contains('hidden') && $('#keys').classList.contains('hidden')) return openStory('brief');
   if ((e.code === 'KeyM' || e.code === 'KeyI') && !e.repeat && state.playing && !state.dying) return toggleGuide(e.code === 'KeyM' ? 'keys' : 'help');
   if (e.code === 'Enter' && !$('#c2intro').classList.contains('hidden') && $('#keys').classList.contains('hidden')) return $('#c2go').click();
   if (state.paused) return;
@@ -509,6 +515,7 @@ function helpGuide() {
     h += sec('🟢 REACH THE GREEN DOOR', 'Pulling the lever turns the door at the very front green. Go through it to reach the next carriage.');
     h += sec('👁 STAY UNNOTICED', 'Noise fills the <b>ATTENTION</b> bar: sprinting fast, walking slowly, sneaking barely. When it is full, it hunts you. Your flashlight lets it see you from much further away. Crouching (<b>C</b>) makes you harder to see.');
     h += sec('🚪 HIDE', 'Washrooms hide you for 45 seconds. If it forces the door, <b>hold E</b> to brace it.');
+    h += sec('⏱ 15:00', 'When the clock runs out, she knows where you are and comes for you. The override still works if you can reach it.');
     h += sec('⚠ AFTER THE OVERRIDE', 'The surge stuns it for 3 seconds. Then it always knows where you are and is faster than you. Hide in a washroom to break the chase, or run for the green door.');
   } else {
     h += sec('🎯 GOAL', 'Find 3 clues → set the relay → pull it → run to the green door at the far end.');
@@ -712,8 +719,17 @@ function startPlaying(scheme, usePad) {
   state.playing = true;
   $('#controls').classList.add('hidden');
   $('#hud').classList.remove('hidden');
-  state.paused = true; $('#phones').classList.remove('hidden');     // headphones recommended, then play
+  state.paused = true; openStory('start');                         // the story first, then headphones, then play
 }
+let storyMode = null;
+function openStory(mode) { storyMode = mode; $('#story').classList.remove('hidden'); }
+function closeStory() {
+  if ($('#story').classList.contains('hidden')) return;
+  $('#story').classList.add('hidden');
+  if (storyMode === 'start') $('#phones').classList.remove('hidden');   // still paused
+  storyMode = null;
+}
+$('#storyGo').onclick = closeStory;
 function beginPlay() {
   if ($('#phones').classList.contains('hidden')) return;
   $('#phones').classList.add('hidden'); state.paused = false;
@@ -731,7 +747,7 @@ $('#useWasd').onclick = () => startPlaying('wasd', false);
 $('#useArrows').onclick = () => startPlaying('arrows', false);
 
 // ------------------------------------------------------------ controller
-const MENUS = [['#padLost', null], ['#phones', '#phonesGo'], ['#c2intro', '#c2go'], ['#gameover', '#retry'], ['#demoEnd', '#playAgain'], ['#end', '#restart'], ['#howto', '#howtoNext'], ['#intro', '#start']];
+const MENUS = [['#padLost', null], ['#story', '#storyGo'], ['#phones', '#phonesGo'], ['#c2intro', '#c2go'], ['#gameover', '#retry'], ['#demoEnd', '#playAgain'], ['#end', '#restart'], ['#howto', '#howtoNext'], ['#intro', '#start']];
 function padDown(i) {
   if (!$('#controls').classList.contains('hidden')) {              // choosing how to play
     if (!$('#ctlMain').classList.contains('hidden')) { if (i === 0) $('#useController').click(); else if (i === 2) $('#useKeyboard').click(); }
@@ -739,6 +755,7 @@ function padDown(i) {
     else if (i === 1) $('#ctlBack2').click();
     return;
   }
+  if (!$('#story').classList.contains('hidden')) { if (i === 0 || i === 1) closeStory(); return; }   // Ⓐ / Ⓑ closes the story
   if (!$('#phones').classList.contains('hidden')) return beginPlay();   // any button starts
   for (const [screen, btn] of MENUS) {
     if ($(screen).classList.contains('hidden')) continue;
@@ -767,6 +784,11 @@ function pollPad(dt) {
     state.padLost = false; $('#padLost').classList.add('hidden');
     state.paused = !$('#c2intro').classList.contains('hidden') || !$('#phones').classList.contains('hidden');
   }
+  // on a carriage briefing, hold Ⓨ to read the story
+  if (!$('#c2intro').classList.contains('hidden') && $('#story').classList.contains('hidden') && pad.held(3)) {
+    const now = performance.now();                                 // real time, so it works at any frame rate
+    if (!state.yHold) state.yHold = now; else if (now - state.yHold > 600) { state.yHold = 0; openStory('brief'); }
+  } else state.yHold = 0;
   if (padMode && state.playing && !state.paused && !state.dying) {   // right stick looks around
     state.yaw -= pad.rx * Math.abs(pad.rx) * 6.0 * dt;
     state.pitch = THREE.MathUtils.clamp(state.pitch - pad.ry * Math.abs(pad.ry) * 4.2 * dt, -1.25, 1.25);
@@ -873,6 +895,14 @@ function tick(dt, t) {
 
   if (state.breach > 0) updateBreach(dt);
   if (level === 2) updateC2(dt);
+  if (level === 1 && !state.obj && !state.desperate && state.c1time > 0) {
+    state.c1time = Math.max(0, state.c1time - dt);
+    if (state.c1time <= 0) {                                       // out of time: as if the lever was pulled, but the door stays red
+      state.desperate = true; state.att = 100; state.lastNoiseZ = camera.position.z; state.perceiveT = 0;
+      sfx.sting(); sfx.growl(0);
+      $('#objective').innerHTML = 'OUT OF TIME — IT KNOWS WHERE YOU ARE<div class="small">The override still works. Find it.</div>';
+    }
+  }
   if (state.graceT > 0) state.graceT -= dt;
   updateScares(dt);
   if (state.ease) updateEase(dt);
@@ -1075,12 +1105,13 @@ function hud(t) {
     $('#wctimer').style.color = sec <= 3 ? '#ff4e4e' : sec <= 10 ? '#f3cb4d' : '#e8eff4';
     $('#wctimer').style.transform = `translateX(-50%) scale(${sec <= 3 ? 1 + 0.25 * (state.wcTimer % 1) : 1})`;
   }
-  const showC2 = level === 2 && !c2.solved && state.breach <= 0;
+  const showC2 = (level === 2 && !c2.solved && state.breach <= 0) || (level === 1 && !state.obj);
   $('#c2timer').classList.toggle('hidden', !showC2);
   if (showC2) {
-    const T = Math.ceil(state.c2time), m = Math.floor(T / 60), sec = String(T % 60).padStart(2, '0');
-    $('#c2timer').innerHTML = state.critical ? '<span>CARRIAGE 2</span>CRITICAL' : `<span>CARRIAGE 2 — REMAINING</span>${m}:${sec}`;
-    $('#c2timer').style.color = state.critical || T <= 60 ? '#ff4e4e' : T <= 180 ? '#f3cb4d' : '#e8eff4';
+    const T = Math.ceil(level === 1 ? state.c1time : state.c2time), m = Math.floor(T / 60), sec = String(T % 60).padStart(2, '0');
+    const out = level === 1 ? T <= 0 : state.critical;
+    $('#c2timer').innerHTML = out ? `<span>CARRIAGE ${level}</span>${level === 1 ? 'OUT OF TIME' : 'CRITICAL'}` : `<span>CARRIAGE ${level} — REMAINING</span>${m}:${sec}`;
+    $('#c2timer').style.color = out || T <= 60 ? '#ff4e4e' : T <= 180 ? '#f3cb4d' : '#e8eff4';
   }
   $('#stance').classList.toggle('hidden', !(state.sneaking && !state.hiding));
   const eye = $('#eye'), vis = level === 2 && !state.hiding && !state.desperate ? (state.vis || 0) : 0;
