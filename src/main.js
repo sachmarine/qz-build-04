@@ -218,7 +218,7 @@ function resetGame() {
   for (const id of ['#doc', '#notebook', '#relayUI', '#c2timer']) $(id).classList.add('hidden');
   emergency.intensity = 0;
   ambient.intensity = level === 2 ? 0.05 : 0.25;          // carriage 2 is darker: the flashlight matters
-  state.graceT = 0; state.ease = null; state.scareT = nextScare();
+  state.graceT = 0; state.ease = null; state.relayCheck = false; state.scareT = nextScare();
   if (level === 2) { c2.reset(); state.c2time = TUNE.c2.time; tunnel.setRoute(1); }
   if (level > 1) startBreach();
 }
@@ -516,7 +516,7 @@ function helpGuide() {
     h += sec('🎚 RELAY', 'Always in the <b>back car, by the door you came in</b>. Locked until you have found all 3 clues. <b>E</b> step up · <b>1 2 3</b> click a lever · <b>Q</b> pull. Wrong pulls are loud; two jam it for 20 s.');
     h += sec('👁 IT IS PARTLY BLIND', 'It hunts by <b>sound and movement</b> more than sight. Stay low and still. Your flashlight gives you away, but you need it to read.');
     h += sec('🚪 HIDE', 'Washrooms, or crouch in a booth with your light off. <b>It sometimes checks booths.</b>');
-    h += sec('⏱ 15:00', 'At <b>0:00</b> it knows where you are. After you pull the relay, it does too: <b>run</b>.');
+    h += sec('⏱ 15:00', 'At <b>0:00</b> it knows where you are. When you pull the relay it hears it and comes to check: <b>get moving</b>, quietly, to the green door at the far end.');
   }
   h += '<p class="ctl"><span class="key">M</span> keybinds · press <span class="key">I</span> again to close</p>';
   if (padMode) h = h.replace(/<b>hold E<\/b>/g, '<b>hold Ⓐ</b>').replace(/<b>E<\/b>/g, '<b>Ⓐ</b>').replace(/<b>Q<\/b>/g, '<b>Ⓧ</b>').replace(/<b>C<\/b>/g, '<b>hold Ⓑ</b>')
@@ -547,12 +547,14 @@ function pullRelay() {
   if (c2.solved) return;
   if (c2.correct()) {
     c2.solved = true; c2.setLamp(true); closeRelay();
-    state.obj = 1; state.desperate = true; state.att = 100; state.lastNoiseZ = camera.position.z;
+    // she does NOT know where you are: she heard the relay and comes to check that spot
+    state.obj = 1; state.desperate = false; state.att = Math.min(Math.max(state.att, 55), 70);
+    state.lastNoiseZ = c2.relay.position.z; state.lastKnown = c2.relay.position.clone(); state.perceiveT = 99; state.relayCheck = true;
     setExitDoor(true); train.flare(0.9); creature.stun(TUNE.desperate.stun);
     sfx.lever(); sfx.surge(); sfx.railScreech();
     tunnel.setRoute(2); state.shake2 = 1.6; train.reseedLamps(level);
     emergency.intensity = 0; state.critical = false;
-    $('#objective').innerHTML = 'TRACK SWITCHED — THE DOOR IS GREEN<div class="small">Daylight is closer. It knows. Run.</div>';
+    $('#objective').innerHTML = 'TRACK SWITCHED — THE DOOR IS GREEN<div class="small">It heard that. Get to the front without being seen.</div>';
   } else {
     c2.wrong++; sfx.clank(); c2Noise(TUNE.c2.wrongNoise);
     state.lastKnown = c2.relay.position.clone(); state.perceiveT = 0;
@@ -763,7 +765,7 @@ function pollPad(dt) {
   }
   if (state.padLost && pad.connected && pad.seenInput) {
     state.padLost = false; $('#padLost').classList.add('hidden');
-    state.paused = !$('#c2intro').classList.contains('hidden');
+    state.paused = !$('#c2intro').classList.contains('hidden') || !$('#phones').classList.contains('hidden');
   }
   if (padMode && state.playing && !state.paused && !state.dying) {   // right stick looks around
     state.yaw -= pad.rx * Math.abs(pad.rx) * 6.0 * dt;
@@ -917,7 +919,7 @@ function tick(dt, t) {
     const feel = sneaking ? TUNE.sight.feelSneak : sprinting ? TUNE.sight.feelSprint : moving ? TUNE.sight.feelWalk : TUNE.sight.feelSneak;
     const boothed = level === 2 && !state.desperate && sneaking && inSeats;      // crouched in a booth: it can't hear you breathe from the aisle
     if (!walled && d < (boothed ? TUNE.c2.sight.booth : feel)) state.seen = true;
-    if (boothed && creature.state === 'wander' && d < 5 && Math.random() < dt * 0.02) {
+    if (boothed && creature.state === 'wander' && d < 5 && Math.random() < dt * 0.03) {
       creature.target = new THREE.Vector3(Math.sign(p.x) * 0.95, 0, p.z); creature.pace = 0.9;    // it checks a booth: yours
     }                          // it hears you right behind it
     if (state.desperate && sprinting) state.seen = true;                 // desperate: it hears you sprint anywhere on the train
@@ -940,6 +942,11 @@ function tick(dt, t) {
     state.lostTimer = d > 24 && !state.desperate ? state.lostTimer + dt : 0;   // when desperate, distance never loses you
     // before the override it only chases what it can perceive: no sight or sound of you for 4 s -> it has lost you
     if (state.lostTimer > 4 || (!state.desperate && state.perceiveT > 4)) { state.att = 72; state.lostTimer = 0; }
+  }
+  // after the relay: she goes to check where the noise came from (unless she finds you on the way)
+  if (state.relayCheck && creature.state !== 'stunned') {
+    if (state.att >= TUNE.stages.hunted || Math.abs(creature.pos.z - c2.relay.position.z) < 2.5) state.relayCheck = false;
+    else { state.att = Math.max(state.att, 50); state.lastNoiseZ = c2.relay.position.z; }
   }
   const A = state.att, ST = TUNE.stages;
   state.stage = A >= ST.hunted ? 'hunted' : A >= ST.stalked ? 'stalked' : A >= ST.uneasy ? 'uneasy' : 'calm';
