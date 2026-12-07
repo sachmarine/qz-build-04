@@ -2,10 +2,10 @@
   "models": {
     "carriage": {
       "file": "assets/models/carriage.glb",
-      "version": "105efcadeb",
-      "builtAt": "2026-12-07 11:44:37",
+      "version": "00622c5451",
+      "builtAt": "2026-12-07 12:46:41",
       "bytes": 5962500,
-      "buildSeconds": 8.7,
+      "buildSeconds": 10.6,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -19,10 +19,10 @@
     },
     "override_panel": {
       "file": "assets/models/override_panel.glb",
-      "version": "2942cac30a",
-      "builtAt": "2026-12-07 11:44:50",
+      "version": "e5cff0991a",
+      "builtAt": "2026-12-07 12:46:50",
       "bytes": 219668,
-      "buildSeconds": 2.8,
+      "buildSeconds": 1.0,
       "meta": {
         "leverPivot": [
           0,
@@ -38,9 +38,9 @@
     "creature": {
       "file": "assets/models/creature.glb",
       "version": "2b3c100921",
-      "builtAt": "2026-12-07 11:44:48",
+      "builtAt": "2026-12-07 12:46:49",
       "bytes": 1041788,
-      "buildSeconds": 3.2,
+      "buildSeconds": 1.5,
       "meta": {
         "height": 2.43,
         "clips": [
@@ -62,10 +62,10 @@
     },
     "carriage2": {
       "file": "assets/models/carriage2.glb",
-      "version": "4a05350d43",
-      "builtAt": "2026-12-07 11:44:44",
+      "version": "f18d769090",
+      "builtAt": "2026-12-07 12:46:48",
       "bytes": 3500404,
-      "buildSeconds": 7.3,
+      "buildSeconds": 7.1,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -80,10 +80,10 @@
     },
     "c2_furniture": {
       "file": "assets/models/c2_furniture.glb",
-      "version": "5de00a077e",
-      "builtAt": "2026-12-07 11:45:07",
+      "version": "58c9b377c3",
+      "builtAt": "2026-12-07 12:46:30",
       "bytes": 1666424,
-      "buildSeconds": 14.4,
+      "buildSeconds": 6.2,
       "meta": {
         "kit": "carriage2"
       },
@@ -94,10 +94,10 @@
     },
     "switch_kit": {
       "file": "assets/models/switch_kit.glb",
-      "version": "84585dc4df",
-      "builtAt": "2026-12-07 11:40:53",
+      "version": "406c793c92",
+      "builtAt": "2026-12-07 12:46:53",
       "bytes": 984396,
-      "buildSeconds": 1.0,
+      "buildSeconds": 2.1,
       "meta": {},
       "triangles": 13364,
       "meshObjects": 16,
