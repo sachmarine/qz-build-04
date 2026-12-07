@@ -24,8 +24,9 @@ export class AssetLibrary {
     return `${file}?v=${encodeURIComponent(version || e?.version || 'dev')}`;
   }
 
-  async load(name, version) {
-    const gltf = await this.loader.loadAsync(this.url(name, version));
+  async load(name, version, onProgress) {
+    const gltf = await this.loader.loadAsync(this.url(name, version),
+      onProgress && (e => e.total && onProgress(Math.min(1, e.loaded / e.total))));
     this.cache.set(name, gltf);
     return gltf;
   }

@@ -156,6 +156,7 @@ export class Train {
   /** Brief surge: every lamp blazes for a moment (the override). */
   flare(secs = 0.8) { this.flareT = secs; this.flareMax = secs; }
 
+  /** chase = true while she's hunting you: all the lights flicker fast (set by the game every frame). */
   update(t, dt, camPos, threat) {
     const fl = this.flareT > 0 ? (this.flareT -= dt, Math.max(0, this.flareT) / this.flareMax) : 0;
     for (const L of this.lamps) {
@@ -164,6 +165,12 @@ export class Train {
         if (L.burst > 0) { L.burst -= dt; lvl = Math.random() < 0.5 ? 0.05 : 1; }
         else if (Math.random() < dt * 0.25) L.burst = 0.2 + Math.random() * 0.8;
         lvl *= 0.85 + 0.15 * Math.sin(t * 13 + L.seed);
+      }
+      if (this.chase && lvl > 0) {                    // she's chasing you: every working light strobes, dim and dark, each on its own
+        const ceiling = !L.wall && !L.wc;
+        if ((L.fT = (L.fT ?? 0) - dt) <= 0) { L.fOn = Math.random() < (ceiling ? 0.55 : 0.45); L.fT = 0.03 + Math.random() * 0.09; }
+        if (ceiling) lvl *= L.fOn ? 0.4 + 0.2 * Math.random() : 0.15;    // ceiling lamps: much darker, never black
+        else lvl *= L.fOn ? 0.22 + 0.16 * Math.random() : 0;            // wall and washroom lamps: dim, fully dark when off
       }
       if (threat && lvl > 0) {
         const d = L.pos.distanceTo(threat);

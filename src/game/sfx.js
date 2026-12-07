@@ -38,6 +38,9 @@ export class Sfx {
     // recorded bone crack for the moment she drops onto all fours
     fetch('./assets/sfx/bone_crack.mp3').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b))
       .then(buf => { this.crackBuf = buf; }).catch(() => {});
+    // her shriek when she tries to break into the washroom
+    fetch('./assets/sfx/screech.mp3').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b))
+      .then(buf => { this.screechBuf = buf; }).catch(() => {});
   }
   /** She drops onto all fours: the recorded crack, loud (louder the closer she is). */
   dropCrack(dist, pan = 0) {
@@ -147,9 +150,9 @@ export class Sfx {
     this.burst({ freq: 900, q: 1.5, type: 'bandpass', gain: g * 0.5, dur: 0.05, delay: 0.01 });
   }
   creatureStep(dist, pan) {
-    const v = Math.max(0, 1 - dist / 15);          // audible from about one carriage away
+    const v = Math.max(0, 1 - dist / 18);          // audible from a bit over a carriage away: listen for her
     if (v <= 0) return;
-    const g = 2.2 * Math.pow(v, 1.2);              // louder the closer it is, fading as it walks away
+    const g = 2.3 * v;                             // louder the closer it is, fading as it walks away
     this.burst({ freq: 150, gain: g, dur: 0.28, pan });                                  // heavy thud
     this.burst({ freq: 700, q: 2, type: 'bandpass', gain: g * 0.45, dur: 0.09, pan });    // wooden floor knock
     this.burst({ freq: 2600, q: 3, type: 'bandpass', gain: g * 0.12, dur: 0.05, delay: 0.03, pan }); // creak
@@ -262,8 +265,66 @@ export class Sfx {
     }
   }
 
+  // ---- the washroom door: knocks, scratching, the handle, her shriek
+  /** One knock on the washroom door. power ~0.4 polite knuckles, ~1.3 a fist slamming it. */
+  knock(power = 0.5, pan = 0) {
+    const v = Math.min(1.6, power);
+    this.burst({ freq: 520 + Math.random() * 120, q: 3, type: 'bandpass', gain: 0.9 * v, dur: 0.07, pan });   // knuckle on wood
+    this.burst({ freq: 140, gain: 0.7 * v, dur: 0.12 + 0.2 * v, pan });                                     // the door's body
+    if (v > 0.9) {
+      this.burst({ freq: 85, gain: 1.2 * v, dur: 0.5, pan });                                               // a heavy slam
+      this.burst({ freq: 1800 + Math.random() * 900, q: 4, type: 'bandpass', gain: 0.35 * v, dur: 0.12, delay: 0.02, pan });   // the frame rattles
+      this.burst({ freq: 3600, q: 6, type: 'bandpass', gain: 0.2 * v, dur: 0.06, delay: 0.07, pan });       // the latch
+    }
+  }
+  /** A needle dragged slowly down the wood. */
+  scratch(dur = 1.2, pan = 0) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
+    const f = this.ctx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 9;
+    f.frequency.setValueAtTime(2300 + Math.random() * 600, t); f.frequency.linearRampToValueAtTime(3800 + Math.random() * 1200, t + dur);
+    const body = this.ctx.createBiquadFilter(); body.type = 'bandpass'; body.frequency.value = 900; body.Q.value = 2;
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(0, t);
+    for (let x = 0; x < dur; x += 0.012 + Math.random() * 0.02) {          // stick-slip: it catches on the grain
+      const env = Math.sin(Math.PI * x / dur) ** 0.5;
+      g.gain.setValueAtTime(env * (Math.random() < 0.18 ? 0.05 : 0.55 + Math.random() * 0.6), t + x);
+    }
+    g.gain.setValueAtTime(0, t + dur);
+    const pn = this.ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan));
+    const bg = this.ctx.createGain(); bg.gain.value = 0.4;
+    src.connect(f).connect(g); src.connect(body).connect(bg).connect(g);
+    g.connect(pn).connect(this.master);
+    src.start(t, Math.random() * 1.5); src.stop(t + dur + 0.05);
+  }
+  /** The handle turning slowly against the latch (or rattled hard when she's breaking in). */
+  handle(hard = false, pan = 0) {
+    if (hard) { for (let i = 0; i < 3; i++) this.burst({ freq: 2600 + Math.random() * 1200, q: 7, type: 'bandpass', gain: 0.5, dur: 0.05, delay: i * 0.07, pan }); return; }
+    this.burst({ freq: 3100, q: 8, type: 'bandpass', gain: 0.3, dur: 0.05, pan });
+    this.tone([210, 216], { type: 'triangle', gain: 0.035, dur: 1.1, cutoff: 1400, slide: 0.85 });   // the spring creaking
+  }
+  /** The handle rattled hard and fast, for dur seconds. */
+  knobRattle(dur = 1.4, pan = 0) {
+    for (let x = 0; x < dur; x += 0.055 + Math.random() * 0.04) {
+      this.burst({ freq: 2400 + Math.random() * 1600, q: 7, type: 'bandpass', gain: 0.32 + Math.random() * 0.2, dur: 0.04, delay: x, pan });
+      if (Math.random() < 0.3) this.burst({ freq: 700, q: 3, type: 'bandpass', gain: 0.15, dur: 0.05, delay: x, pan });   // the latch in its plate
+    }
+  }
+  handleRelease(pan = 0) {
+    this.burst({ freq: 3500, q: 8, type: 'bandpass', gain: 0.45, dur: 0.05, pan });
+    this.burst({ freq: 1200, q: 3, type: 'bandpass', gain: 0.2, dur: 0.08, delay: 0.03, pan });
+  }
+  /** Her shriek as she starts breaking the door in (a recorded one-shot, slightly different each time). */
+  doorScreech() {
+    if (!this.ctx || !this.screechBuf) return;
+    const src = this.ctx.createBufferSource(); src.buffer = this.screechBuf;
+    src.playbackRate.value = 0.92 + Math.random() * 0.14;
+    const g = this.ctx.createGain(); g.gain.value = 1.5;
+    src.connect(g).connect(this.master); src.start();
+  }
+
   /** Called every frame. */
-  update(dt, { attention = 0, exhausted = 0, panelDist = 99, moving = 0, near = 99 }) {
+  update(dt, { attention = 0, exhausted = 0, panelDist = 99, moving = 0, near = 99, door = 0 }) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     if (this.chasing) this.chaseMusic();
@@ -273,12 +334,13 @@ export class Sfx {
       this.burst({ freq: 220, gain: 0.25, dur: 0.12 }); this.burst({ freq: 220, gain: 0.2, dur: 0.12, delay: 0.16 });
       this.nextClack = t + 1.25 + Math.random() * 0.1;
     }
-    // heartbeat: pounds harder and faster the closer she is (hiding included), or the more she's onto you
-    const k = Math.max(Math.min(1, Math.max(0, 1 - (near - 2) / 14)), attention > 75 ? (attention - 75) / 25 : 0);
-    if (k > 0.02 && !this.chasing && t > this.nextBeat) {
-      const v = 0.3 + 0.9 * k;
-      this.lubDub(v, 0); this.lubDub(v * 0.75, 0.16); this.onBeat?.(k);
-      this.nextBeat = t + (1.05 - 0.65 * k);                       // ~57 bpm far away, ~150 bpm right next to her
+    // heartbeat: never a radar for where she is (listen for her footsteps). It's YOUR panic:
+    // slow and low while she's at your washroom door, pounding while she breaks in, racing when you're spent.
+    // (In a chase the chase music has its own heartbeat.)
+    if (!this.chasing && t > this.nextBeat) {
+      if (door === 2) { this.lubDub(0.8, 0); this.lubDub(0.6, 0.15); this.onBeat?.(0.8); this.nextBeat = t + 0.42; }
+      else if (door === 1) { this.lubDub(0.3, 0); this.lubDub(0.22, 0.17); this.nextBeat = t + 0.9; }
+      else if (exhausted) { this.lubDub(0.4, 0); this.lubDub(0.3, 0.15); this.nextBeat = t + 0.55; }
     }
   }
 }

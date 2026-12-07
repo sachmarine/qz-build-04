@@ -2,10 +2,10 @@
   "models": {
     "carriage": {
       "file": "assets/models/carriage.glb",
-      "version": "88c8977cd3",
-      "builtAt": "2026-12-05 17:31:53",
+      "version": "4863d84810",
+      "builtAt": "2026-12-06 19:12:26",
       "bytes": 5962500,
-      "buildSeconds": 10.6,
+      "buildSeconds": 9.4,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -19,10 +19,10 @@
     },
     "override_panel": {
       "file": "assets/models/override_panel.glb",
-      "version": "b372a101c2",
-      "builtAt": "2026-12-05 17:32:02",
+      "version": "3e999ebda0",
+      "builtAt": "2026-12-06 19:12:34",
       "bytes": 219668,
-      "buildSeconds": 1.1,
+      "buildSeconds": 0.9,
       "meta": {
         "leverPivot": [
           0,
@@ -38,9 +38,9 @@
     "creature": {
       "file": "assets/models/creature.glb",
       "version": "390f1cefbc",
-      "builtAt": "2026-12-05 17:32:08",
+      "builtAt": "2026-12-06 19:12:33",
       "bytes": 1041788,
-      "buildSeconds": 2.3,
+      "buildSeconds": 1.5,
       "meta": {
         "height": 2.43,
         "clips": [
@@ -62,10 +62,10 @@
     },
     "carriage2": {
       "file": "assets/models/carriage2.glb",
-      "version": "2278c8e7d6",
-      "builtAt": "2026-12-05 17:31:58",
+      "version": "71fac0b87c",
+      "builtAt": "2026-12-06 19:12:31",
       "bytes": 3500404,
-      "buildSeconds": 5.3,
+      "buildSeconds": 5.7,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -80,16 +80,16 @@
     },
     "c2_furniture": {
       "file": "assets/models/c2_furniture.glb",
-      "version": "52eaebfc59",
-      "builtAt": "2026-12-05 17:31:43",
-      "bytes": 1128452,
-      "buildSeconds": 14.3,
+      "version": "ccad432223",
+      "builtAt": "2026-12-06 19:12:44",
+      "bytes": 1666424,
+      "buildSeconds": 7.5,
       "meta": {
         "kit": "carriage2"
       },
-      "triangles": 12328,
-      "meshObjects": 18,
-      "materials": 26,
+      "triangles": 19776,
+      "meshObjects": 24,
+      "materials": 29,
       "markers": 0
     }
   }

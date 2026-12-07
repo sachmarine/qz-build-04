@@ -12,6 +12,8 @@ import { Creature } from './game/creature.js';
 import { Sfx } from './game/sfx.js';
 import { Carriage2 } from './world/carriage2.js';
 import { Pad, BUTTON_KEYS, padText } from './game/pad.js';
+import { Music } from './game/music.js';
+import { DoorFx } from './game/doorfx.js';
 
 const params = new URLSearchParams(location.search);
 const LOW = params.get('q') === 'low';            // ?q=low : no shadows, lower resolution
@@ -41,7 +43,7 @@ const TUNE = {
   sight: { rangeLight: 25, rangeDark: 10, cos: 0.5, notice: 0.45, feelSneak: 2.5, feelWalk: 5, feelSprint: 8,
            sneakMul: 0.45, seatsRange: 2.5, desperateSneak: 12, instant: 6, glimpse: 0.5 },                                                           // attention spike when pulling the lever
   washroom: { baseForce: 0.04, sawForce: 0.07, hotForce: 0.03, perUse: 0.02, escalated: 0.02, maxForce: 0.18, linger: 0.22,
-              passChance: 0.3, rattleIfHot: 0.4, braceFail: 0.9 },
+              passChance: 0.3, rattleIfHot: 0.4, braceFail: 2.0 },
 };
 
 // ------------------------------------------------------------------ renderer
@@ -53,6 +55,54 @@ renderer.toneMappingExposure = 0.85;
 renderer.shadowMap.enabled = !LOW;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
+
+// ---------------------------------------------------- loading screen + quality
+// Quality tier, picked by measuring this device at startup (and lowered during play if it struggles):
+// 2 high (sharper image, soft flashlight shadows) · 1 medium · 0 low (lower resolution, no shadows).
+let quality = LOW ? 0 : 2;
+const QUALITY = [{ pr: 0.75, shadow: 0 }, { pr: 1, shadow: 512 }, { pr: 1.5, shadow: 1024 }];
+function applyQuality(q) {
+  quality = Math.max(0, Math.min(2, q));
+  const Q = QUALITY[quality];
+  renderer.setPixelRatio(Math.min(devicePixelRatio, Q.pr));
+  renderer.setSize(innerWidth, innerHeight);
+  if (typeof flashlight !== 'undefined') {
+    flashlight.castShadow = Q.shadow > 0 && renderer.shadowMap.enabled;
+    if (Q.shadow && flashlight.shadow.mapSize.x !== Q.shadow) {
+      flashlight.shadow.mapSize.set(Q.shadow, Q.shadow); flashlight.shadow.map?.dispose(); flashlight.shadow.map = null;
+    }
+  }
+  try { localStorage.setItem('ltQuality', String(quality)); } catch { /* private mode */ }
+}
+const loadEl = id => document.getElementById(id);
+function setLoad(frac, msg) {
+  loadEl('loadBar').firstElementChild.style.width = `${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`;
+  if (msg) loadEl('loadMsg').textContent = msg;
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const nextFrame = () => new Promise(r => requestAnimationFrame(r));
+/** How long this device's GPU really takes to draw the scene once (ms), ignoring the screen's refresh rate:
+ *  one untimed draw (builds the shaders), then the middle of three timed draws, each waited out to the end. */
+const _px = new Uint8Array(4);
+function renderCost() {
+  const gl = renderer.getContext();
+  const draw = () => { renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, _px); };
+  const c0 = performance.now(); draw();
+  if (performance.now() - c0 > 1500) return 999;      // even building the shaders crawls: clearly a weak device
+  const t = [];
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now(); draw(); const ms = performance.now() - t0;
+    if (ms > 60) return ms;                             // one slow draw says enough
+    t.push(ms);
+  }
+  return t.sort((x, y) => x - y)[1];
+}
+/** Build every shader the scene needs now, so the first seconds of play don't stutter (never longer than maxMs). */
+async function warmUp(maxMs) {
+  try { await Promise.race([renderer.compileAsync ? renderer.compileAsync(scene, camera) : (renderer.compile(scene, camera), null), wait(maxMs)]); }
+  catch { /* not fatal */ }
+  await nextFrame();
+}
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x020305);
@@ -82,9 +132,15 @@ const assets = await new AssetLibrary().init();
 const train = new Train(scene, { count: 5 });
 let c1Gltf = null, c2Assets = null, worldLevel = 1;
 const c2 = new Carriage2({ scene, train, sfx });
-async function loadC2() {
-  if (!c2Assets) c2Assets = { shell: await assets.load('carriage2'), kit: (await assets.load('c2_furniture')).scene };
-  return c2Assets;
+let c2Promise = null, c2Prog = 0;
+function loadC2() {                       // one shared download (fetched in the background during carriage 1)
+  if (c2Assets) return Promise.resolve(c2Assets);
+  if (!c2Promise) c2Promise = (async () => {
+    const shell = await assets.load('carriage2', undefined, f => { c2Prog = 0.75 * f; });
+    const kit = (await assets.load('c2_furniture', undefined, f => { c2Prog = 0.75 + 0.25 * f; })).scene;
+    c2Prog = 1; c2Assets = { shell, kit }; return c2Assets;
+  })().catch(e => { c2Promise = null; throw e; });
+  return c2Promise;
 }
 /** Swap the train for the given carriage of the run (1: five burgundy cars, 2: three emerald cars). */
 async function buildWorld(n) {
@@ -99,6 +155,12 @@ async function buildWorld(n) {
 }
 const tunnel = new Tunnel(scene);
 const creature = new Creature(scene, sfx);
+const doorFx = new DoorFx(scene);
+creature.fx = doorFx;
+doorFx.onSlam = power => {                        // she slams the washroom door: the screen shakes, the pad kicks
+  state.slam = Math.max(state.slam || 0, 0.6 * power);
+  if (padMode) pad.rumble(260, 1, 0.8);
+};
 let panelModel = null;
 let panelSpot = null;
 const panelGlow = new THREE.PointLight(0xff2010, 0.35, 1.4, 2);   // faint: you have to look for it
@@ -123,15 +185,19 @@ function placeRedDoor() {
 }
 
 try {
-  c1Gltf = await assets.load('carriage');
+  setLoad(0.02, 'Loading the train…');
+  c1Gltf = await assets.load('carriage', undefined, f => setLoad(0.02 + 0.5 * f));
   train.build(c1Gltf);
 } catch (e) {
   fatal('Could not load assets/models/carriage.glb.<br>Run <b>build-assets.bat</b> to generate it, then refresh.', e);
   throw e;
 }
+setLoad(0.53, 'Loading the train…');
 try { panelModel = (await assets.load('override_panel')).scene; } catch { panelModel = fallbackBox(); }
+setLoad(0.56, 'Something is aboard…');
 scene.add(panelModel);
-try { creature.setModel(await assets.load('creature')); } catch (e) { console.warn('creature.glb missing', e); }
+try { creature.setModel(await assets.load('creature', undefined, f => setLoad(0.56 + 0.12 * f))); } catch (e) { console.warn('creature.glb missing', e); }
+setLoad(0.7);
 placeRedDoor();
 
 assets.onChange('carriage', gltf => { c1Gltf = gltf; if (worldLevel !== 1) return; train.build(gltf); placeRedDoor(); placePanel(panelSpot?.name, panelSpot?.carriage); });
@@ -194,6 +260,7 @@ const Z_MIN = () => (train.frontDoor()?.pos.z ?? -66) - 0.3;
 const X_LIM = 1.45 - 0.22;
 
 function resetGame() {
+  train.chase = false;
   Object.assign(state, {
     playing: state.playing || false, over: false, dying: false, obj: 0, att: 0, stamina: 100, exhausted: false,
     regenDelay: 0, flash: true, yaw: 0, pitch: 0, roll: 0, near: '', nearWc: null, hiding: null, wcUses: 0,
@@ -335,17 +402,31 @@ function updateScares(dt) {
 function nextCarriage() {
   state.over = true;                                   // pause play during the fade
   sfx.setChase(false); sfx.ding();                     // carriage cleared
+  musicUntil = Infinity;                               // the theme plays through the fade and banner
   $('#keys').classList.add('hidden'); guideKind = null;
   document.exitPointerLock();
   $('#fade').style.opacity = 1;
   setTimeout(async () => {
-    await buildWorld(level + 1);
+    const shown = performance.now();                    // a short loading screen while the next carriage gets ready
+    loadEl('loadSub').textContent = '';
+    loadEl('loadLogo').innerHTML = `CARRIAGE<br/><span>${level + 1} / ${TUNE.run.carriages}</span>`;
+    loadEl('loadHint').classList.add('hidden');
+    setLoad(0.05, 'Coupling the next carriage…');
+    $('#loading').classList.remove('hidden');
+    const prog = setInterval(() => setLoad(0.05 + 0.65 * (level + 1 === 2 ? c2Prog : 1)), 120);
+    try { await buildWorld(level + 1); } finally { clearInterval(prog); }
     level++;
     resetGame();
     placePanel();
+    setLoad(0.75, 'Getting ready…');
+    await warmUp(1500);                                  // never more than 1.5 s
+    setLoad(1);
+    await wait(Math.max(0, 900 - (performance.now() - shown)));   // long enough to read, no longer
+    $('#loading').classList.add('hidden');
     if (level === 2) {                                   // briefing: paused until the player is ready
       state.paused = true; state.over = false;
       $('#c2intro').classList.remove('hidden');
+      musicUntil = 0;                                    // the briefing screen keeps it playing
       setTimeout(() => { $('#fade').style.opacity = 0; }, 300);
       return;
     }
@@ -353,11 +434,13 @@ function nextCarriage() {
     b.textContent = `CARRIAGE ${level}/${TUNE.run.carriages}`;
     b.style.opacity = 1;
     setTimeout(() => { $('#fade').style.opacity = 0; renderer.domElement.requestPointerLock(); }, 900);
+    musicUntil = performance.now() + 2600;
     setTimeout(() => { b.style.opacity = 0; }, 2600);
   }, 800);
 }
 
 addEventListener('keydown', e => {
+  if (!$('#loading').classList.contains('hidden')) { if (bootReady && !e.repeat) finishBoot(); return; }   // still loading
   if (e.isTrusted && padMode && state.playing) { padMode = false; say(controlsHint()); }   // keyboard used: hints switch back
   if (e.code.startsWith('Arrow')) e.preventDefault();
   if (!$('#story').classList.contains('hidden')) {                  // reading the story: the game waits
@@ -388,13 +471,16 @@ addEventListener('mousemove', e => {
 
 const creatureDist = () => Math.hypot(camera.position.x - creature.pos.x, camera.position.z - creature.pos.z);
 
+/** She is at your washroom door and breaking in (or about to): E braces instead of opening the door. */
+const breakingIn = () => state.hiding && creature.wc === state.hiding &&
+  (creature.state === 'force' || (creature.state === 'rattle' && creature.lastVisit === 'violent'));
 function interact() {
   if (!state.playing || state.over || state.dying) return;
   if (state.trans) return;
   if (state.docOpen) { closeDoc(); if (state.near !== 'washroom') return; }   // at a washroom door: put it away and hide in one press
   if (state.panelMode) return closeRelay();
   if (state.hiding) {
-    if (creature.state === 'force' && creature.wc === state.hiding) return;   // E is bracing, not leaving
+    if (breakingIn()) return;   // E is bracing (or getting ready to), not leaving
     return leaveWashroom();
   }
   if (state.near === 'exit' && state.obj) {
@@ -459,12 +545,11 @@ function toggleNotebook() {
   const nb = $('#notebook');
   if (!nb.classList.contains('hidden')) return nb.classList.add('hidden');
   const f = c2.found, parts = [];
-  if (f.diagram && (f.log || f.notice)) parts.push(c2.decodedText());          // the diagram fills in the numbers (shown first)
   if (f.log) parts.push(c2.logText());
   if (f.diagram) parts.push(c2.diagramText());
   if (f.notice) parts.push(c2.noticeText());
   const n = [f.log, f.diagram, f.notice].filter(Boolean).length;
-  nb.innerHTML = `<h3>NOTEBOOK — ${n}/3 clues</h3>` + (parts.length ? parts.map(t => `<pre>${t.replace(/</g, '&lt;')}</pre>`).join('') : '<p>Nothing yet. Search drawers, read the walls.</p>') + '<div class="small">TAB — close</div>';
+  nb.innerHTML = `<h3>NOTEBOOK — ${n}/3 clues</h3>` + (parts.length ? '<div class="cards">' + parts.map(t => `<pre>${t.replace(/</g, '&lt;')}</pre>`).join('') + '</div>' : '<p>Nothing yet. Search drawers, read the walls.</p>') + '<div class="small">TAB — close</div>';
   nb.classList.remove('hidden');
 }
 function missingList() {
@@ -519,7 +604,7 @@ function helpGuide() {
     h += sec('⚠ AFTER THE OVERRIDE', 'The surge stuns it for 3 seconds. Then it always knows where you are and is faster than you. Hide in a washroom to break the chase, or run for the green door.');
   } else {
     h += sec('🎯 GOAL', 'Find 3 clues → set the relay → pull it → run to the green door at the far end.');
-    h += sec('🧩 CLUES', '<b>Log</b>: in a random drawer. Lever settings as symbols; one is smudged.<br/><b>Diagram</b> and <b>notice</b>: each on a random wall. The diagram turns symbols into numbers; the notice says how the smudged lever changed.<br/><b>TAB</b> notebook fills in the numbers for you.');
+    h += sec('🧩 CLUES', '<b>Log</b>: in a random drawer, in any of the three cars. Lever settings as symbols; one is smudged.<br/><b>Diagram</b> and <b>notice</b>: each on a random wall: an end wall or a partition between the seats. The three are never all in one car. The diagram turns symbols into numbers; the notice says how the smudged lever changed.<br/><b>TAB</b> notebook keeps every clue you have found.');
     h += sec('🎚 RELAY', 'Always in the <b>back car, by the door you came in</b>. Locked until you have found all 3 clues. <b>E</b> step up · <b>1 2 3</b> click a lever · <b>Q</b> pull. Wrong pulls are loud; two jam it for 20 s.');
     h += sec('👁 IT IS PARTLY BLIND', 'It hunts by <b>sound and movement</b> more than sight. Stay low and still. Your flashlight gives you away, but you need it to read.');
     h += sec('🚪 HIDE', 'Washrooms, or crouch in a booth with your light off. <b>It sometimes checks booths.</b>');
@@ -596,6 +681,7 @@ function enterWashroom(wc) {
   state.wcUses++;
   state.saw = (creature.state === 'hunt' && d < 14) || d < 6;
   state.unbraced = 0;
+  creature.canReturn = true;                     // she may fake leaving once during this hide
   state.wcTimer = TUNE.hideLimit;
   state.wcBeep = 4;
   startTransition('enter', wc);
@@ -682,6 +768,7 @@ function catchPlayer(reason = 'The Mourner caught you.') {
 
 function showGameOver() {
   state.over = true;
+  train.chase = false;
   document.exitPointerLock();
   $('#goreason').textContent = `${state.deathReason} Carriage ${level}/${TUNE.run.carriages}. TRY AGAIN restarts this carriage.`;
   $('#gameover').classList.remove('hidden');
@@ -696,11 +783,13 @@ function win() {
   $('#end').classList.remove('hidden');
 }
 
-function fatal(html, err) {
+function fatal(html, err) {                 // (can run before the rest of the page code is set up)
   console.error(err);
-  $('#start').textContent = 'ASSETS MISSING';
-  $('#start').disabled = true;
-  $('#intro .panel').insertAdjacentHTML('beforeend', `<p style="color:#ff8a8a">${html}</p>`);
+  const q = s => document.querySelector(s);
+  loadEl('loadMsg').innerHTML = `<span style="color:#ff8a8a">${html}</span>`;
+  q('#start').textContent = 'ASSETS MISSING';
+  q('#start').disabled = true;
+  q('#intro .panel').insertAdjacentHTML('beforeend', `<p style="color:#ff8a8a">${html}</p>`);
 }
 
 $('#start').onclick = () => {
@@ -746,9 +835,21 @@ for (const id of ['#ctlBack', '#ctlBack2']) $(id).onclick = () => { state.waitPa
 $('#useWasd').onclick = () => startPlaying('wasd', false);
 $('#useArrows').onclick = () => startPlaying('arrows', false);
 
+// ------------------------------------------------------------ music
+const music = new Music('./assets/music/theme.mp3');
+const MUSIC_SCREENS = ['#loading', '#intro', '#howto', '#controls', '#story', '#phones', '#c2intro', '#gameover', '#end', '#demoEnd'];
+let musicUntil = 0;
+let musicT = performance.now();
+setInterval(() => {
+  const now = performance.now(), dt = Math.min(0.5, (now - musicT) / 1000); musicT = now;
+  music.update(dt, now < musicUntil || MUSIC_SCREENS.some(id => !$(id).classList.contains('hidden')));
+}, 50);
+window.__music = music;
+
 // ------------------------------------------------------------ controller
 const MENUS = [['#padLost', null], ['#story', '#storyGo'], ['#phones', '#phonesGo'], ['#c2intro', '#c2go'], ['#gameover', '#retry'], ['#demoEnd', '#playAgain'], ['#end', '#restart'], ['#howto', '#howtoNext'], ['#intro', '#start']];
 function padDown(i) {
+  if (!$('#loading').classList.contains('hidden')) { if (bootReady) finishBoot(); return; }
   if (!$('#controls').classList.contains('hidden')) {              // choosing how to play
     if (!$('#ctlMain').classList.contains('hidden')) { if (i === 0) $('#useController').click(); else if (i === 2) $('#useKeyboard').click(); }
     else if (!$('#ctlKb').classList.contains('hidden')) { if (i === 0) $('#useWasd').click(); else if (i === 2) $('#useArrows').click(); else if (i === 1) $('#ctlBack').click(); }
@@ -819,7 +920,9 @@ function tick(dt, t) {
   if (state.dying) return deathSequence(dt);
   if (state.trans) updateTransition(dt);
   if (state.dying) return;
-  camera.rotation.set(state.pitch, state.yaw, state.roll + (state.shake2 > 0 ? (Math.random() - 0.5) * 0.03 * state.shake2 : 0), 'YXZ');
+  const sl = state.slam > 0 ? (state.slam -= dt * 2.2, Math.max(0, state.slam)) : 0;      // door slams shake the view
+  camera.rotation.set(state.pitch + (Math.random() - 0.5) * 0.05 * sl, state.yaw + (Math.random() - 0.5) * 0.04 * sl,
+                      state.roll + (state.shake2 > 0 ? (Math.random() - 0.5) * 0.03 * state.shake2 : 0) + (Math.random() - 0.5) * 0.03 * sl, 'YXZ');
   flashlight.visible = state.flash;
   const p = camera.position;
   const S = TUNE.stamina;
@@ -997,7 +1100,7 @@ function tick(dt, t) {
       state.wcTimer = Math.max(0, state.wcTimer - dt);
       const sec = Math.ceil(state.wcTimer);
       if (sec <= 3 && sec >= 1 && sec < state.wcBeep) { state.wcBeep = sec; sfx.countdown(sec); }
-      if (state.wcTimer <= 0 && !(creature.state === 'force' && creature.wc === wc)) { sfx.countdown(0); leaveWashroom(); }
+      if (state.wcTimer <= 0 && !breakingIn()) { sfx.countdown(0); leaveWashroom(); }
     }
     if (creature.state === 'force' && creature.wc === wc) {
       if (creature.prevState !== 'force') state.unbraced = 0;
@@ -1026,7 +1129,7 @@ function tick(dt, t) {
       for (const wc of train.washrooms) {
         if (Math.hypot(p.x - wc.doorPos.x, p.z - wc.doorPos.z) < 0.9) { state.near = 'washroom'; state.nearWc = wc; break; }
       }
-      const n = level === 2 ? c2.near(p) : null;
+      const n = level === 2 ? c2.near(p, camera.getWorldDirection(_v3)) : null;
       if (n) {
         const look = camera.getWorldDirection(_v2), facing = q => { _v3.set(q.x - p.x, 0, q.z - p.z).normalize(); return look.x * _v3.x + look.z * _v3.z; };
         if (!state.nearWc || facing(n.pos) > facing(state.nearWc.doorFace)) { state.near = 'c2'; state.c2near = n; state.nearWc = null; }
@@ -1044,6 +1147,7 @@ function tick(dt, t) {
   else if (state.near === 'c2' && n2.kind === 'notice') say(state.flash ? 'E — read the notice' : 'Notice — too dark to read · F flashlight');
   else if (state.near === 'c2' && n2.kind === 'relay') say(!(c2.found.log && c2.found.diagram && c2.found.notice) ? `Signal relay — find all 3 clues first (${[c2.found.log, c2.found.diagram, c2.found.notice].filter(Boolean).length}/3)` : c2.lockT > 0 ? `The relay is jammed — ${Math.ceil(c2.lockT)} s` : 'E — use the signal relay');
   else if (state.hiding && creature.state === 'force' && creature.wc === state.hiding) say(padMode ? 'HOLD  Ⓐ  —  BRACE THE DOOR!' : 'HOLD  E  —  BRACE THE DOOR!');
+  else if (breakingIn()) say(padMode ? 'SHE\'S BREAKING IN — GET READY TO HOLD  Ⓐ' : 'SHE\'S BREAKING IN — GET READY TO HOLD  E');
   else if (state.hiding && state.near === 'panel') say('Q — pull the emergency route override  ·  E to leave');
   else if (state.hiding) say('Hiding in the washroom · E to leave');
   else if (state.near === 'panel') say('Q — pull the emergency route override');
@@ -1064,12 +1168,18 @@ function tick(dt, t) {
   creature.update(dt, {
     player: hideP, listener: p, zMin: Z_MIN() + 0.3, zMax: Z_MAX, doors: train.doors, esc: state.esc,
     huntSpeed: state.desperate ? TUNE.speed.sprint * TUNE.desperate.speedMult : 0,
-    forceChance, lingerChance: TUNE.washroom.linger, onCatch: () => catchPlayer(),
+    forceChance, lingerChance: TUNE.washroom.linger, onCatch: () => catchPlayer(), hiding: state.hiding,
     pan: pos => { tmp.set(pos.x - p.x, 0, pos.z - p.z).normalize(); return tmp.x * Math.cos(state.yaw) - tmp.z * Math.sin(state.yaw); },
   });
+  // behind a closed washroom door you only hear her (and see her feet, the handle, the door): her body stays out of sight
+  const atMyDoor = state.hiding && !state.trans && creature.wc === state.hiding && ['rattle', 'force', 'linger'].includes(creature.state);
+  if (creature.model) creature.model.visible = !atMyDoor;
+  doorFx.update(dt, train.washrooms, state.hiding, !state.trans, creature, t);
 
   sfx.setChase(state.stage === 'hunted');
+  train.chase = state.stage === 'hunted' && creature.state === 'hunt';   // the lights strobe while she chases you
   sfx.update(dt, { attention: state.att, exhausted: state.exhausted, near: creature.state === 'outside' ? 99 : creatureDist(),
+                   door: atMyDoor ? (creature.state === 'force' ? 2 : 1) : 0,
                    panelDist: state.obj || level !== 1 ? 99 : Math.hypot(p.x - panelModel.position.x, p.z - panelModel.position.z) });
 }
 
@@ -1130,8 +1240,20 @@ const clock = new THREE.Clock();
 resetGame();
 placePanel();
 
+// during play: if this device keeps struggling (under ~25 fps for 5 s), quietly lower the quality one step
+const perfMon = { sum: 0, n: 0 };
+const loadingEl = document.getElementById('loading');
+function watchPerformance(raw) {
+  if (quality === 0 || !state.playing || state.paused || state.over || state.trans) { perfMon.sum = perfMon.n = 0; return; }
+  perfMon.sum += raw; perfMon.n++;
+  if (perfMon.sum < 5) return;
+  if (perfMon.sum / perfMon.n > 0.04) { applyQuality(quality - 1); console.info('[quality] lowered to', quality); }
+  perfMon.sum = perfMon.n = 0;
+}
+
 function loop() {
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const raw = clock.getDelta(), dt = Math.min(raw, 0.05);
+  watchPerformance(raw);
   const t = clock.elapsedTime;
   pollPad(dt);
   if (state.playing && !state.over && !state.paused) { tick(dt, t); hud(t); }
@@ -1141,10 +1263,77 @@ function loop() {
   tunnel.update(dt);
   redLight.intensity = 5 + Math.sin(t * 2.1) * 0.6;
   panelGlow.intensity = level !== 1 ? 0 : state.obj ? 0.5 : 0.22 + 0.1 * Math.sin(t * 3);
-  renderer.render(scene, camera);
+  // nothing is drawn behind a loading screen (weak devices load faster); the device check draws on its own
+  if (loadingEl.classList.contains('hidden')) renderer.render(scene, camera);
   requestAnimationFrame(loop);
 }
 loop();
+
+// nothing ever scrolls (a controller can't scroll): any screen or pop-up taller or wider than the window
+// is shrunk until it fits
+function fitPanels() {
+  const els = [document.getElementById('doc'), document.getElementById('notebook'), ...document.querySelectorAll('.screen > .panel')];
+  for (const el of els) {
+    if (!el || !el.getClientRects().length) { if (el) el._fit = null; continue; }      // not showing
+    const key = `${el.innerHTML.length}|${innerWidth}x${innerHeight}`;
+    if (el._fit === key) continue;
+    el._fit = key;
+    const centred = el.id === 'doc' || el.id === 'notebook', base = centred ? 'translate(-50%,-50%)' : '';
+    el.style.transform = base;
+    const r = el.getBoundingClientRect();
+    const k = Math.min(1, (innerHeight * 0.95) / r.height, (innerWidth * 0.97) / r.width);
+    el.style.transform = k < 1 ? `${base} scale(${k.toFixed(3)})` : base;
+  }
+}
+let fitQueued = false;                   // re-fit as soon as anything is shown or its text changes
+new MutationObserver(() => { if (!fitQueued) { fitQueued = true; requestAnimationFrame(() => { fitQueued = false; fitPanels(); }); } })
+  .observe(document.body, { attributes: true, attributeFilter: ['class'], childList: true, subtree: true });
+setInterval(fitPanels, 500);
+addEventListener('resize', fitPanels);
+
+// startup: device check (at most 5 s), then "press any key" (browsers need that before they allow music)
+let bootReady = false;
+async function bootChecks() {
+  const t0 = performance.now(), budget = 4600, left = () => budget - (performance.now() - t0);   // checks: never past 5 s
+  setLoad(0.72, 'Checking your device…');
+  const musicReady = new Promise(r => { music.a.addEventListener('canplaythrough', r, { once: true }); setTimeout(r, 3000); });
+  if (!LOW) {
+    let saved = null;
+    try { const v = localStorage.getItem('ltQuality'); saved = v === null ? null : +v; } catch { /* ignore */ }
+    // no real graphics card (software rendering) or a phone-class device: don't even try the top setting
+    let gpu = '';
+    try { const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info'); gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : ''; } catch { /* ignore */ }
+    const software = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpu);
+    const weak = (navigator.deviceMemory && navigator.deviceMemory <= 4) || /Mobi|Android|iPad|iPhone/i.test(navigator.userAgent);
+    if (software) applyQuality(0);
+    else {
+      let pick;
+      if (saved !== null) pick = saved;                               // what worked last time
+      else {                                                          // time the cheap setting, estimate the rest
+        applyQuality(0); await nextFrame();
+        const low = renderCost();
+        pick = low <= 2.4 ? 2 : low <= 6.4 ? 1 : 0;                   // high costs ~5x low, medium ~2.2x
+        setLoad(0.8);
+      }
+      if (weak) pick = Math.min(pick, 1);
+      applyQuality(pick); await nextFrame();
+      if (quality > 0 && left() > 800 && renderCost() > 16) applyQuality(quality - 1);   // check it really keeps up
+    }
+  } else applyQuality(0);
+  setLoad(0.9, 'Getting ready…');
+  if (left() > 300) await warmUp(Math.min(900, left()));
+  await Promise.race([musicReady, wait(Math.max(0, left()))]);
+  setLoad(1, ['Ready · performance mode', 'Ready · balanced graphics', 'Ready'][quality]);
+  bootReady = true;
+  loadEl('loadHint').classList.remove('hidden');
+  setTimeout(() => c2Promise || loadC2().catch(() => {}), 1500);    // fetch carriage 2 quietly in the background
+}
+function finishBoot() {
+  if (!bootReady) return;
+  bootReady = false;
+  $('#loading').classList.add('hidden');
+}
+bootChecks();
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;

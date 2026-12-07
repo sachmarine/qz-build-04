@@ -14,6 +14,10 @@ Top-level objects (the game clones them by name):
   Suitcase      leather case for the luggage racks   Lantern      oil lantern for tables
   RelayPanel    signal relay cabinet; Relay_Lever_0..2 pivot at their bases; Relay_Lamp
   DiagramBoard  framed board, face = DiagramFace     NoticeBoard  cork board, face = NoticeFace
+  Sideboard     lounge sideboard, 3 drawers          CardCatalogue  oak chest of little index drawers
+  RollTopDesk   records roll-top desk, 2 drawer stacks  Bureau     painted signal-room chest of drawers
+  ChartCabinet  low plan chest of shallow chart drawers  Partition  wooden screen between two seat bays
+                (standing across the bay, x -1.30 .. -0.55, y = 0; boards hang on its faces)
 """
 import math
 from mathutils import Matrix
@@ -33,6 +37,9 @@ def mats():
     M['flame'] = C.pbr('LanternFlame', base=C.srgb('#ffcf7a'), rough=0.4, emission=(1.0, 0.65, 0.3), emission_strength=6.0)
     M['lampred'] = C.pbr('RelayLamp', base=C.srgb('#3a0808'), rough=0.2, emission=(1.0, 0.1, 0.05), emission_strength=3.0)
     M['book'] = C.pbr('BookCloth', 'velvet', tile=0.2, tone='#3a2418', worn='#5a3a26', seed=16)
+    M['oak'] = C.pbr('PaleOak', 'wood', tile=0.5, seed=31, dark='#5a3f22', mid='#7d5a33', light='#a07a48')
+    M['greenpaint'] = C.pbr('SignalGreenPaint', base=C.srgb('#1c3a2b'), rough=0.55)
+    M['marble'] = C.pbr('SideboardMarble', base=C.srgb('#8f8a80'), rough=0.25)
     return M
 
 
@@ -95,6 +102,99 @@ def build():
         cab.append(tube('c_pull', (-0.965, -0.05, z + 0.06), (-0.965, 0.05, z + 0.06), 0.009, M['brass'], segs=8))
         cab.append(rb('c_label', (0.006, 0.08, 0.04), (-0.973, 0, z - 0.04), M['paper']))
     item('Cabinet', cab)
+
+    # --- LOUNGE: sideboard — marble top, three drawers, two cupboard doors, turned legs, a decanter
+    sb = [rb('sb_body', (0.44, 1.3, 0.62), (-1.2, 0, 0.5), M['wood'], bevel=0.012, segs=2),
+          rb('sb_top', (0.5, 1.38, 0.035), (-1.19, 0, 0.83), M['marble'], bevel=0.01, segs=2),
+          rb('sb_back', (0.03, 1.3, 0.16), (-1.41, 0, 0.92), M['wood'], bevel=0.006)]
+    for y in (-0.42, 0, 0.42):
+        sb += [rb('sb_drawer', (0.02, 0.38, 0.14), (-0.975, y, 0.7), M['trim'], bevel=0.005),
+               C.sphere('sb_knob', (-0.958, y, 0.7), 0.017, M['brass'], segs=10, rings=6)]
+    for y in (-0.32, 0.32):
+        sb += [rb('sb_door', (0.02, 0.6, 0.38), (-0.975, y, 0.39), M['trim'], bevel=0.006),
+               rb('sb_doorpanel', (0.01, 0.48, 0.28), (-0.962, y, 0.39), M['wood'], bevel=0.004)]
+    for y in (-0.6, 0.6):
+        for x in (-1.38, -1.02):
+            sb.append(tube('sb_leg', (x, y, 0.0), (x, y, 0.19), 0.025, M['trim'], segs=10))
+    sb += [tube('sb_decanter', (-1.25, -0.35, 0.85), (-1.25, -0.35, 1.05), 0.055, M['glass'], segs=14),
+           tube('sb_stopper', (-1.25, -0.35, 1.05), (-1.25, -0.35, 1.11), 0.018, M['glass'], segs=10),
+           tube('sb_glass1', (-1.15, -0.18, 0.85), (-1.15, -0.18, 0.94), 0.03, M['glass'], segs=10),
+           rb('sb_photo', (0.02, 0.16, 0.2), (-1.36, 0.35, 0.96), M['brass'], bevel=0.004, rot=(0, -0.2, 0))]
+    item('Sideboard', sb)
+
+    # --- LOUNGE: card catalogue — a tall pale-oak chest of little index drawers
+    cc = [rb('cc_body', (0.42, 0.86, 1.4), (-1.21, 0, 0.74), M['oak'], bevel=0.012, segs=2),
+          rb('cc_cap', (0.46, 0.92, 0.05), (-1.2, 0, 1.465), M['trim'], bevel=0.01, segs=2),
+          rb('cc_plinth', (0.46, 0.92, 0.06), (-1.2, 0, 0.03), M['trim'], bevel=0.008)]
+    for row in range(6):
+        z = 0.22 + row * 0.205
+        for col in range(3):
+            y = -0.27 + col * 0.27
+            cc += [rb('cc_drawer', (0.015, 0.24, 0.17), (-0.993, y, z), M['oak'], bevel=0.004),
+                   rb('cc_label', (0.005, 0.07, 0.03), (-0.984, y, z + 0.04), M['brass']),
+                   C.sphere('cc_pull', (-0.982, y, z - 0.02), 0.011, M['brass'], segs=8, rings=5)]
+    item('CardCatalogue', cc)
+
+    # --- RECORDS: roll-top desk — tambour hood over pigeonholes, a drawer stack each side
+    rt = [rb('rt_top', (0.66, 1.24, 0.04), (-1.12, 0, 0.76), M['wood'], bevel=0.01, segs=2),
+          rb('rt_back', (0.06, 1.2, 0.52), (-1.4, 0, 1.03), M['trim'], bevel=0.006),
+          rb('rt_sideL', (0.4, 0.04, 0.5), (-1.22, -0.6, 1.02), M['trim'], bevel=0.006),
+          rb('rt_sideR', (0.4, 0.04, 0.5), (-1.22, 0.6, 1.02), M['trim'], bevel=0.006)]
+    for k in range(9):                                    # the curved slatted hood, rolled half open
+        a = k / 8 * math.pi / 2
+        rt.append(rb('rt_slat', (0.045, 1.16, 0.018), (-1.38 + 0.36 * (1 - math.cos(a)) * 0.55, 0, 0.8 + 0.5 * math.sin(a) * 0.9 + 0.05),
+                     M['wood'], rot=(0, -a + math.pi / 2, 0), bevel=0.004))
+    for r in range(2):
+        for c in range(5):
+            rt.append(rb('rt_hole', (0.2, 0.2, 0.012), (-1.28, -0.44 + c * 0.22, 0.9 + r * 0.16), M['wood']))
+    for c in range(6):
+        rt.append(rb('rt_div', (0.2, 0.012, 0.32), (-1.28, -0.55 + c * 0.22, 0.96), M['wood']))
+    rt += [rb('rt_letter', (0.12, 0.004, 0.09), (-1.25, -0.33, 0.97), M['paper'], rot=(0, 0, 0.1)),
+           rb('rt_letter2', (0.12, 0.004, 0.09), (-1.25, 0.11, 1.12), M['paper'])]
+    for y in (-0.42, 0.42):
+        rt.append(rb('rt_ped', (0.58, 0.36, 0.72), (-1.13, y, 0.37), M['trim'], bevel=0.01, segs=2))
+        for z in (0.58, 0.36, 0.14):
+            rt += [rb('rt_drawer', (0.02, 0.3, 0.18), (-0.835, y, z), M['wood'], bevel=0.005),
+                   tube('rt_pull', (-0.82, y - 0.05, z), (-0.82, y + 0.05, z), 0.007, M['iron'], segs=8)]
+    item('RollTopDesk', rt)
+
+    # --- SIGNAL ROOM: bureau — painted green railway chest of drawers, graduated, with an enamel sign
+    bu = [rb('bu_body', (0.48, 0.98, 1.24), (-1.19, 0, 0.66), M['greenpaint'], bevel=0.015, segs=2),
+          rb('bu_top', (0.52, 1.04, 0.04), (-1.18, 0, 1.3), M['wood'], bevel=0.01, segs=2),
+          rb('bu_base', (0.52, 1.04, 0.08), (-1.18, 0, 0.04), M['iron'], bevel=0.006)]
+    for z, h in ((1.08, 0.24), (0.78, 0.27), (0.45, 0.3), (0.16, 0.2)):
+        bu += [rb('bu_drawer', (0.02, 0.88, h - 0.04), (-0.945, 0, z), M['greenpaint'], bevel=0.006),
+               rb('bu_rim', (0.012, 0.9, h - 0.02), (-0.952, 0, z), M['brass'], bevel=0.003)]
+        for y in (-0.26, 0.26):
+            bu.append(tube('bu_handle', (-0.925, y - 0.06, z), (-0.925, y + 0.06, z), 0.009, M['brass'], segs=8))
+    bu += [rb('bu_sign', (0.006, 0.34, 0.1), (-0.94, 0, 1.22), M['paper'], bevel=0.003),
+           tube('bu_lamp', (-1.25, 0.3, 1.32), (-1.25, 0.3, 1.5), 0.04, M['iron'], segs=12),
+           C.sphere('bu_lampglass', (-1.25, 0.3, 1.44), 0.035, M['lampred'], segs=10, rings=6)]
+    item('Bureau', bu)
+
+    # --- SIGNAL ROOM: plan chest — wide, low, six shallow drawers for track charts, rolled charts on top
+    pc = [rb('pc_body', (0.62, 1.4, 0.72), (-1.13, 0, 0.4), M['wood'], bevel=0.012, segs=2),
+          rb('pc_top', (0.66, 1.44, 0.035), (-1.12, 0, 0.775), M['trim'], bevel=0.01, segs=2),
+          rb('pc_kick', (0.6, 1.36, 0.06), (-1.13, 0, 0.03), M['iron'], bevel=0.005)]
+    for i in range(6):
+        z = 0.12 + i * 0.105
+        pc += [rb('pc_drawer', (0.02, 1.3, 0.085), (-0.815, 0, z), M['trim'], bevel=0.004),
+               rb('pc_label', (0.005, 0.12, 0.035), (-0.803, -0.35, z), M['paper']),
+               tube('pc_pull', (-0.8, 0.25, z), (-0.8, 0.45, z), 0.007, M['brass'], segs=8)]
+    for k, (x, y) in enumerate(((-1.2, -0.3), (-1.05, -0.12), (-1.25, 0.2))):
+        pc.append(tube('pc_chart', (x, y - 0.32, 0.83 + 0.0 * k), (x, y + 0.32, 0.83), 0.04, M['paper'], segs=12))
+    pc.append(rb('pc_ruler', (0.04, 0.6, 0.006), (-0.95, 0.4, 0.797), M['brass']))
+    item('ChartCabinet', pc)
+
+    # --- partition: a panelled wooden screen standing across a seat bay, boards can hang on either face
+    pt = [rb('pt_panel', (0.75, 0.05, 1.72), (-0.925, 0, 0.88), M['wood'], bevel=0.01, segs=2),
+          rb('pt_rail', (0.79, 0.07, 0.04), (-0.925, 0, 1.76), M['brass'], bevel=0.008),
+          rb('pt_foot', (0.79, 0.09, 0.07), (-0.925, 0, 0.035), M['trim'], bevel=0.006),
+          rb('pt_post', (0.05, 0.07, 1.78), (-0.53, 0, 0.89), M['trim'], bevel=0.008)]
+    for s in (-1, 1):
+        pt += [rb('pt_moulding', (0.62, 0.01, 0.6), (-0.925, s * 0.03, 0.45), M['trim'], bevel=0.004),
+               rb('pt_moulding2', (0.62, 0.01, 0.78), (-0.925, s * 0.03, 1.25), M['trim'], bevel=0.004)]
+    item('Partition', pt)
 
     # --- shelf of log books
     sh = [rb('s_frame', (0.3, 0.92, 1.7), (-1.29, 0, 0.85), M['trim'], bevel=0.01, segs=2)]

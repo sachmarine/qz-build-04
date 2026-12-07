@@ -77,7 +77,7 @@ export class Creature {
     this.current = name;
   }
 
-  busy() { return ['outside', 'notice', 'stunned', 'toDoor', 'rattle', 'force', 'linger', 'leave', 'lunge'].includes(this.state); }
+  busy() { return ['outside', 'notice', 'stunned', 'toDoor', 'rattle', 'force', 'linger', 'leave', 'away', 'lunge'].includes(this.state); }
 
   /** Called by the game when the attention stage changes (ignored while busy at a door). */
   setMode(mode, noiseZ) {
@@ -106,11 +106,62 @@ export class Creature {
     this.state = 'toDoor'; this.wc = wc; this.saw = saw; this.target = null;
   }
 
+  /** Arrived at the washroom door. What she does there is random: polite knocks, slow scratching, or
+   *  (as often as forceChance allows) a violent break-in. Only the break-in ends in forcing the door. */
+  startVisit(g) {
+    // back for a second look: she's suspicious now, so a break-in is much more likely
+    const r = Math.random(), fc = this.suspicious ? Math.max(0.55, g.forceChance()) : g.forceChance();
+    this.suspicious = false;
+    let kind = r < fc ? 'violent' : Math.random() < 0.5 ? 'polite' : 'scratch';
+    if (kind !== 'violent' && kind === this.lastVisit && Math.random() < 0.7) kind = kind === 'polite' ? 'scratch' : 'polite';
+    this.lastVisit = kind;
+    this.after = kind === 'violent' ? 'force' : r < fc + g.lingerChance ? 'linger' : 'leave';
+    const R = (a, b) => a + Math.random() * (b - a), ev = [];
+    let t = R(0.8, 1.6);                                  // she stands there first: only her feet under the door
+    const rattle = () => { const d = R(1.0, 1.8); ev.push([t, 'rattle', d]); t += d + R(0.6, 1.2); };   // every visit: she rattles the handle
+    const handle = () => { t += R(0.9, 1.6); const d = R(1.2, 1.9); ev.push([t, 'handle', d]); t += d; ev.push([t, 'release']); };
+    const rattleFirst = Math.random() < 0.5;
+    if (kind !== 'violent' && rattleFirst) rattle();
+    if (kind === 'polite') {
+      for (let k = 0, n = 2 + Math.floor(Math.random() * 3); k < n; k++) { ev.push([t, 'knock', R(0.35, 0.5)]); t += R(0.4, 0.62); }
+      if (!rattleFirst) { t += R(0.5, 1.2); rattle(); }
+      else if (Math.random() < 0.45) handle();
+      if (Math.random() < 0.35) { t += R(1.8, 3.2); for (let k = 0; k < 3; k++) { ev.push([t, 'knock', R(0.3, 0.42)]); t += R(0.45, 0.7); } }
+    } else if (kind === 'scratch') {
+      const n = 2 + Math.floor(Math.random() * 3), needleAt = Math.random() < 0.3 ? 1 : -1;
+      for (let k = 0; k < n; k++) {
+        const d = R(0.8, 1.7); ev.push([t, 'scratch', d]);
+        if (k === needleAt) ev.push([t + 0.2, 'needle']);
+        t += d + R(0.3, 1.0);
+      }
+      if (!rattleFirst) rattle();
+      else if (Math.random() < 0.4) handle();
+    } else {
+      t = R(0.6, 1.0); rattle();                          // she wrenches the handle ... a breath of silence ... then
+      for (let k = 0, n = 3 + Math.floor(Math.random() * 3); k < n; k++) { ev.push([t, 'bang', R(1.2, 1.5)]); t += R(0.26, 0.4); }
+    }
+    ev.push([t + (kind === 'violent' ? 0.1 : R(0.8, 1.5)), 'end']);
+    this.events = ev; this.vt = 0; this.state = 'rattle';
+  }
+  doorEvent([, type, arg], g) {
+    const wc = this.wc, pan = g.pan ? g.pan(wc.doorPos) : 0;
+    if (type === 'knock') { this.sfx.knock?.(arg, pan); this.fx?.knock(wc, arg); }
+    else if (type === 'bang') { this.sfx.knock?.(arg, pan); this.fx?.knock(wc, arg); if (Math.random() < 0.5) this.sfx.handle?.(true, pan); }
+    else if (type === 'scratch') this.sfx.scratch?.(arg, pan);
+    else if (type === 'needle') this.fx?.pushNeedle(wc);
+    else if (type === 'handle') { this.sfx.handle?.(false, pan); this.fx?.turnHandle(wc, arg); }
+    else if (type === 'release') this.sfx.handleRelease?.(pan);
+    else if (type === 'rattle') { this.sfx.knobRattle?.(arg, pan); this.fx?.wrenchHandle(wc, arg); }
+  }
+
   /** Back off after a door visit: always toward the REAR of the train (away from the exit),
    *  10-18 m behind where it was. */
   leave(fromZ, g) {
     this.state = 'leave';
-    const z = Math.min(g.zMax - 1.5, fromZ + 10 + Math.random() * 8);
+    // once per hide, about 1 visit in 4: she only pretends to go (walks off, waits, then rushes back)
+    this.returning = this.canReturn && this.wc && Math.random() < 0.25 ? this.wc : null;
+    if (this.returning) this.canReturn = false;
+    const z = Math.min(g.zMax - 1.5, fromZ + (this.returning ? 6 + Math.random() * 3 : 10 + Math.random() * 8));
     this.target = new THREE.Vector3(0, 0, z);
     this.wc = null;
   }
@@ -190,25 +241,31 @@ export class Creature {
       case 'toDoor':
         this.target = this.wc.standPos.clone();
         speed = this.saw ? SPEED.toDoorSaw : SPEED.toDoor;
-        if (Math.hypot(this.target.x - p.x, this.target.z - p.z) < 0.25) {
-          this.state = 'rattle'; this.timer = 2.4; this.rattleTick = 0;
-        }
+        if (Math.hypot(this.target.x - p.x, this.target.z - p.z) < 0.25) this.startVisit(g);
         break;
-      case 'rattle':
-      case 'force': {
+      case 'rattle': {                                   // at the door: knocking, scratching, trying the handle
         face = this.wc.doorFace;
-        const violent = this.state === 'force';
-        this.timer -= dt;
-        if ((this.rattleTick -= dt) <= 0) { this.sfx.rattle(violent); this.rattleTick = violent ? 0.45 : 0.75; }
-        this.wc.door.rotation.y = this.wc.baseRot + (Math.random() - 0.5) * (violent ? 0.1 : 0.03);
-        if (this.timer <= 0) {
-          this.wc.door.rotation.y = this.wc.baseRot;
-          if (this.state === 'force') { this.leave(p.z, g); break; }
-          const r = Math.random(), fc = g.forceChance();
-          if (r < fc) { this.state = 'force'; this.timer = 3.2; }
-          else if (r < fc + g.lingerChance) { this.state = 'linger'; this.timer = 5 + Math.random() * 4; }
+        this.vt += dt;
+        while (this.events.length && this.events[0][0] <= this.vt) this.doorEvent(this.events.shift(), g);
+        if (!this.events.length) {
+          if (this.after === 'force') {                  // breaking in: her shriek, the handle wrenched, slams
+            this.state = 'force'; this.timer = 3.2; this.rattleTick = 0.3;
+            this.sfx.doorScreech?.(); this.fx?.wrenchHandle(this.wc, 3.2); this.fx?.tremble(this.wc, true);
+          } else if (this.after === 'linger') { this.state = 'linger'; this.timer = 5 + Math.random() * 4; }
           else this.leave(p.z, g);
         }
+        break;
+      }
+      case 'force': {
+        face = this.wc.doorFace;
+        this.timer -= dt;
+        if ((this.rattleTick -= dt) <= 0) {
+          const pw = 1.1 + Math.random() * 0.3;
+          const pn = g.pan ? g.pan(this.wc.doorPos) : 0;
+          this.sfx.knock?.(pw, pn); this.sfx.handle?.(true, pn); this.fx?.knock(this.wc, pw);
+          this.rattleTick = 0.38 + Math.random() * 0.2;
+        }
+        if (this.timer <= 0) { this.fx?.tremble(this.wc, false); this.leave(p.z, g); }
         break;
       }
       case 'linger':
@@ -217,8 +274,18 @@ export class Creature {
         break;
       case 'leave':
         speed = SPEED.leave;
-        if (Math.abs(this.target.z - p.z) < 0.5) { this.state = 'wander'; this.target = null; this.pause = 2; }
+        if (Math.abs(this.target.z - p.z) < 0.5) {
+          if (this.returning) { this.state = 'away'; this.timer = 3 + Math.random() * 3; this.target = null; }   // goes quiet ...
+          else { this.state = 'wander'; this.target = null; this.pause = 2; }
+        }
         break;
+      case 'away': {                                       // ... then rushes back to your door, if you're still in there
+        if ((this.timer -= dt) > 0) break;
+        const wc = this.returning; this.returning = null;
+        if (g.hiding && g.hiding === wc) { this.suspicious = true; this.goToDoor(wc, true); }
+        else { this.state = 'wander'; this.pause = 1; }
+        break;
+      }
     }
 
     // doorways: it folds itself down to fit through, and slows
