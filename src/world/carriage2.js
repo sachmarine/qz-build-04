@@ -207,7 +207,7 @@ export class Carriage2 {
   }
   diagramText() {
     const { syms } = this.puzzle;
-    return `NORTHLINE — RELAY POSITIONS\n\n${syms[0]}  =  1   (low)\n${syms[1]}  =  2   (middle)\n${syms[2]}  =  3   (high)\n\nLevers: SIGNAL · POINTS · BRAKE (left to right)`;
+    return `DIAGRAM — RELAY POSITIONS\n\n${syms[0]}  =  1   (low)\n${syms[1]}  =  2   (middle)\n${syms[2]}  =  3   (high)\n\nLevers: SIGNAL · POINTS · BRAKE (left to right)`;
   }
 
   // ------------------------------------------------------------ painting boards
@@ -226,7 +226,7 @@ export class Carriage2 {
     g.fillStyle = '#cfc4a3'; g.fillRect(0, 0, 800, 600);
     g.strokeStyle = '#3a2f20'; g.lineWidth = 4; g.strokeRect(14, 14, 772, 572);
     g.fillStyle = '#2a2116'; g.font = 'bold 34px Georgia'; g.textAlign = 'center';
-    g.fillText('NORTHLINE  ·  RELAY POSITIONS', 400, 70);
+    g.fillText('DIAGRAM  ·  RELAY POSITIONS', 400, 70);
     g.lineWidth = 3;
     for (let i = 0; i < 3; i++) {                                     // a drawn lever with three notches
       const x = 170 + i * 230;
