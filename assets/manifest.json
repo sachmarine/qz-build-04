@@ -2,10 +2,10 @@
   "models": {
     "carriage": {
       "file": "assets/models/carriage.glb",
-      "version": "4863d84810",
-      "builtAt": "2026-12-06 19:12:26",
+      "version": "105efcadeb",
+      "builtAt": "2026-12-07 11:44:37",
       "bytes": 5962500,
-      "buildSeconds": 9.4,
+      "buildSeconds": 8.7,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -19,10 +19,10 @@
     },
     "override_panel": {
       "file": "assets/models/override_panel.glb",
-      "version": "3e999ebda0",
-      "builtAt": "2026-12-06 19:12:34",
+      "version": "2942cac30a",
+      "builtAt": "2026-12-07 11:44:50",
       "bytes": 219668,
-      "buildSeconds": 0.9,
+      "buildSeconds": 2.8,
       "meta": {
         "leverPivot": [
           0,
@@ -37,10 +37,10 @@
     },
     "creature": {
       "file": "assets/models/creature.glb",
-      "version": "390f1cefbc",
-      "builtAt": "2026-12-06 19:12:33",
+      "version": "2b3c100921",
+      "builtAt": "2026-12-07 11:44:48",
       "bytes": 1041788,
-      "buildSeconds": 1.5,
+      "buildSeconds": 3.2,
       "meta": {
         "height": 2.43,
         "clips": [
@@ -62,10 +62,10 @@
     },
     "carriage2": {
       "file": "assets/models/carriage2.glb",
-      "version": "71fac0b87c",
-      "builtAt": "2026-12-06 19:12:31",
+      "version": "4a05350d43",
+      "builtAt": "2026-12-07 11:44:44",
       "bytes": 3500404,
-      "buildSeconds": 5.7,
+      "buildSeconds": 7.3,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -80,16 +80,28 @@
     },
     "c2_furniture": {
       "file": "assets/models/c2_furniture.glb",
-      "version": "ccad432223",
-      "builtAt": "2026-12-06 19:12:44",
+      "version": "5de00a077e",
+      "builtAt": "2026-12-07 11:45:07",
       "bytes": 1666424,
-      "buildSeconds": 7.5,
+      "buildSeconds": 14.4,
       "meta": {
         "kit": "carriage2"
       },
       "triangles": 19776,
       "meshObjects": 24,
       "materials": 29,
+      "markers": 0
+    },
+    "switch_kit": {
+      "file": "assets/models/switch_kit.glb",
+      "version": "84585dc4df",
+      "builtAt": "2026-12-07 11:40:53",
+      "bytes": 984396,
+      "buildSeconds": 1.0,
+      "meta": {},
+      "triangles": 13364,
+      "meshObjects": 16,
+      "materials": 25,
       "markers": 0
     }
   }

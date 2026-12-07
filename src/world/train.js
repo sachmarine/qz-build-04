@@ -156,8 +156,11 @@ export class Train {
   /** Brief surge: every lamp blazes for a moment (the override). */
   flare(secs = 0.8) { this.flareT = secs; this.flareMax = secs; }
 
-  /** chase = true while she's hunting you: all the lights flicker fast (set by the game every frame). */
+  /** chase = true while she's hunting you: all the lights snap fully off and on, fast (set by the game every frame). */
   update(t, dt, camPos, threat) {
+    if (this.chase) {                                 // one shared fast on/off strobe for the whole train
+      if ((this.chaseT = (this.chaseT ?? 0) - dt) <= 0) { this.chaseOn = !this.chaseOn; this.chaseT = this.chaseOn ? 0.05 + Math.random() * 0.09 : 0.04 + Math.random() * 0.07; }
+    } else { this.chaseOn = true; this.chaseT = 0; }
     const fl = this.flareT > 0 ? (this.flareT -= dt, Math.max(0, this.flareT) / this.flareMax) : 0;
     for (const L of this.lamps) {
       let lvl = L.mode === 'dead' ? 0 : 1;
@@ -166,20 +169,15 @@ export class Train {
         else if (Math.random() < dt * 0.25) L.burst = 0.2 + Math.random() * 0.8;
         lvl *= 0.85 + 0.15 * Math.sin(t * 13 + L.seed);
       }
-      if (this.chase && lvl > 0) {                    // she's chasing you: every working light strobes, dim and dark, each on its own
-        const ceiling = !L.wall && !L.wc;
-        if ((L.fT = (L.fT ?? 0) - dt) <= 0) { L.fOn = Math.random() < (ceiling ? 0.55 : 0.45); L.fT = 0.03 + Math.random() * 0.09; }
-        if (ceiling) lvl *= L.fOn ? 0.4 + 0.2 * Math.random() : 0.15;    // ceiling lamps: much darker, never black
-        else lvl *= L.fOn ? 0.22 + 0.16 * Math.random() : 0;            // wall and washroom lamps: dim, fully dark when off
-      }
-      if (threat && lvl > 0) {
+      if (this.chase && lvl > 0) lvl = this.chaseOn ? 1 : 0;   // she's chasing you: every working light snaps fully off and on, together
+      if (threat && lvl > 0 && !this.chase) {
         const d = L.pos.distanceTo(threat);
         if (d < 7) {
           const k = 1 - d / 7;
           if (Math.random() < 0.25 + 0.6 * k) lvl *= Math.random() * (1 - 0.9 * k);
         }
       }
-      L.level += (lvl - L.level) * Math.min(1, dt * 30);
+      L.level = this.chase ? lvl : L.level + (lvl - L.level) * Math.min(1, dt * 30);   // no fade while strobing: hard cuts
       if (L.glass) L.glass.material.emissiveIntensity = L.base * (L.level + 3 * fl) * (L.dim ?? 1);
     }
     const near = [...this.lamps].sort((a, b) => a.pos.distanceToSquared(camPos) - b.pos.distanceToSquared(camPos));

@@ -310,6 +310,50 @@ def normal_from_height(h, strength=1.0):
     return np.stack([nx / ln, ny / ln, nz / ln], axis=-1) * 0.5 + 0.5
 
 
-GENERATORS = dict(porcelain=porcelain, tar=tar, bone=bone, wood=wood, velvet=velvet, floor=floor_planks, carpet=carpet_runner,
+def ballast(n=512, seed=150):
+    """Track ballast: packed grey-brown stones, oily dark between them."""
+    u, v = coords(n)
+    rng = np.random.default_rng(seed)
+    pts = rng.random((900, 2))
+    from numpy import minimum
+    # cheap Worley noise: distance to the nearest of a few hundred random points (tiled)
+    d1 = np.full((n, n), 9.0); d2 = np.full((n, n), 9.0)
+    for px, py in pts:
+        dx = np.abs(u - px); dx = minimum(dx, 1 - dx); dy = np.abs(v - py); dy = minimum(dy, 1 - dy)
+        d = dx * dx + dy * dy
+        d2 = np.where(d < d1, d1, minimum(d2, d)); d1 = minimum(d1, d)
+    edge = smoothstep(0.0, 0.0006, np.sqrt(d2) - np.sqrt(d1))          # stone vs gap
+    tone = fbm(n, 2.0, seed + 1)
+    stone = lerp(hexc('#3a3631'), hexc('#6a645a'), tone[..., None])
+    col = lerp(hexc('#0f0d0b'), stone, edge[..., None]) * (0.85 + 0.3 * fbm(n, 1.2, seed + 2)[..., None])
+    rough = 0.95 - 0.25 * (1 - edge)
+    return dict(color=np.clip(col, 0, 1), rough=np.clip(rough, 0, 1), metal=np.zeros_like(u), height=edge * (0.6 + 0.4 * tone), hstrength=2.0)
+
+
+def concrete(n=512, seed=160, tone='#5a5853'):
+    """Tunnel concrete: shuttering lines, damp streaks, soot near the top."""
+    u, v = coords(n)
+    pores = fbm(n, 1.0, seed); blot = fbm(n, 2.4, seed + 1); drip = fbm(n, 2.0, seed + 2, (1, 6))
+    seams = smoothstep(0.985, 1.0, np.abs(np.sin(v * np.pi * 4)))       # board-formed shuttering lines
+    col = hexc(tone) * (0.75 + 0.3 * blot[..., None]) * (0.92 + 0.1 * pores[..., None])
+    col = lerp(col, hexc('#231f1a'), (0.5 * smoothstep(0.6, 0.9, drip) + 0.4 * seams)[..., None])
+    rough = 0.85 + 0.1 * pores - 0.25 * smoothstep(0.65, 0.9, drip)
+    return dict(color=np.clip(col, 0, 1), rough=np.clip(rough, 0, 1), metal=np.zeros_like(u),
+                height=0.5 * pores + 0.4 * blot - 0.6 * seams, hstrength=1.2)
+
+
+def car_paint(n=512, seed=170, tone='#5b1c18'):
+    """Old enamelled carriage paint: worn, grimy, a little chipped, dirt settling low down."""
+    u, v = coords(n)
+    grime = fbm(n, 2.2, seed); chips = smoothstep(0.8, 0.9, fbm(n, 1.4, seed + 1)); streak = fbm(n, 1.6, seed + 2, (1, 8))
+    col = hexc(tone) * (0.8 + 0.25 * grime[..., None])
+    col = lerp(col, hexc('#1a1512'), (0.35 * smoothstep(0.5, 0.9, streak))[..., None])
+    col = lerp(col, hexc('#555049'), (0.8 * chips)[..., None])
+    rough = 0.38 + 0.3 * grime + 0.3 * chips
+    metal = 0.15 + 0.6 * chips
+    return dict(color=np.clip(col, 0, 1), rough=np.clip(rough, 0, 1), metal=metal, height=0.3 * grime - 0.4 * chips, hstrength=0.6)
+
+
+GENERATORS = dict(ballast=ballast, concrete=concrete, car_paint=car_paint, porcelain=porcelain, tar=tar, bone=bone, wood=wood, velvet=velvet, floor=floor_planks, carpet=carpet_runner,
                   ceiling=ceiling_paint, brass=brass, iron=iron, linen=linen, glass=rain_glass,
                   shroud=shroud, skin=skin)

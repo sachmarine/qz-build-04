@@ -149,10 +149,10 @@ export class Sfx {
     this.burst({ freq: kind === 'sprint' ? 220 : 180, gain: g, dur: 0.12 });
     this.burst({ freq: 900, q: 1.5, type: 'bandpass', gain: g * 0.5, dur: 0.05, delay: 0.01 });
   }
-  creatureStep(dist, pan) {
-    const v = Math.max(0, 1 - dist / 18);          // audible from a bit over a carriage away: listen for her
+  creatureStep(dist, pan, loud = 1) {             // loud > 1: she's jogging (heavier, carries further)
+    const v = Math.max(0, 1 - dist / (18 * loud));  // audible from a bit over a carriage away: listen for her
     if (v <= 0) return;
-    const g = 2.3 * v;                             // louder the closer it is, fading as it walks away
+    const g = 2.3 * v * loud;                      // louder the closer it is, fading as it walks away
     this.burst({ freq: 150, gain: g, dur: 0.28, pan });                                  // heavy thud
     this.burst({ freq: 700, q: 2, type: 'bandpass', gain: g * 0.45, dur: 0.09, pan });    // wooden floor knock
     this.burst({ freq: 2600, q: 3, type: 'bandpass', gain: g * 0.12, dur: 0.05, delay: 0.03, pan }); // creak
@@ -321,6 +321,37 @@ export class Sfx {
     src.playbackRate.value = 0.92 + Math.random() * 0.14;
     const g = this.ctx.createGain(); g.gain.value = 1.5;
     src.connect(g).connect(this.master); src.start();
+  }
+
+  // ---- the track-switch cutscene
+  /** Deep tunnel roar under the whole cutscene. */
+  cineRumble(dur = 9) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime, src = this.ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
+    const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 220;
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.9, t + 0.4);
+    g.gain.setValueAtTime(0.9, t + dur - 0.8); g.gain.linearRampToValueAtTime(0, t + dur);
+    src.connect(f).connect(g).connect(this.master); src.start(t); src.stop(t + dur + 0.1);
+  }
+  /** The points throwing: a motor whine, a heavy clunk as the rails lock over, a scrape. */
+  pointsThrow() {
+    this.tone([90, 140], { type: 'sawtooth', gain: 0.08, dur: 0.4, cutoff: 600, slide: 1.6 });
+    this.burst({ freq: 120, gain: 1.3, dur: 0.6, delay: 0.32 });
+    this.burst({ freq: 2600, q: 4, type: 'bandpass', gain: 0.55, dur: 0.3, delay: 0.32 });
+    this.burst({ freq: 5200, q: 6, type: 'bandpass', gain: 0.25, dur: 0.18, delay: 0.36 });
+  }
+  /** Wheels hammering over a rail joint. */
+  wheelClack() {
+    for (const d of [0, 0.09]) { this.burst({ freq: 260, gain: 0.9, dur: 0.12, delay: d }); this.burst({ freq: 1900, q: 5, type: 'bandpass', gain: 0.45, dur: 0.05, delay: d }); }
+  }
+  /** The train thundering past the camera. */
+  trainPass(dur = 4.2) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime, src = this.ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
+    const f = this.ctx.createBiquadFilter(); f.type = 'lowpass';
+    f.frequency.setValueAtTime(400, t); f.frequency.linearRampToValueAtTime(2600, t + 0.6); f.frequency.linearRampToValueAtTime(500, t + dur);
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(0.1, t); g.gain.linearRampToValueAtTime(1.6, t + 0.5); g.gain.linearRampToValueAtTime(0, t + dur);
+    src.connect(f).connect(g).connect(this.master); src.start(t, Math.random()); src.stop(t + dur + 0.1);
   }
 
   /** Called every frame. */

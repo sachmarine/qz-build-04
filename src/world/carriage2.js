@@ -110,6 +110,7 @@ export class Carriage2 {
         drawer(car, k, side, -0.815, 0, 0.17, 'Plan chest — bottom drawers');
       }
     };
+    this.layout = LAYOUT;
     LAYOUT.forEach((cfg, car) => { cfg.L.forEach((w, k) => place(w, car, k, -1)); cfg.R.forEach((w, k) => place(w, car, k, 1)); });
     // partition walls between seat bays (at the edge of a furniture bay, facing into it): clue boards can hang here
     this.boardSpots = [];
@@ -137,6 +138,7 @@ export class Carriage2 {
     };
     // the relay never moves: back car, beside the door you came in. The diagram and notice go on random walls (reset()).
     this.relay = wall('RelayPanel', 0, false, -0.9725, 1.15);
+    this.relay.updateMatrixWorld(true); this.relayCentre = new THREE.Box3().setFromObject(this.relay).getCenter(new THREE.Vector3());
     this.relayLamp = wall('Relay_Lamp', 0, false, -0.9725, 1.15);
     this.levers = [0, 1, 2].map(i => wall(`Relay_Lever_${i}`, 0, false, -0.9725, 1.15));
     if (this.relayLamp) this.relayLamp.traverse(m => { if (m.isMesh) m.material = m.material.clone(); });
@@ -188,6 +190,9 @@ export class Carriage2 {
     this.notice = { board: mk('NoticeBoard', spots[0]), face: mk('NoticeFace', spots[0]), pos: spots[0].pos.clone(), nz: spots[0].nz, car: spots[0].car };
     this.boards.diagram = mk('DiagramBoard', spots[1], true); this.boards.diagramFace = mk('DiagramFace', spots[1], true);
     this.boards.diagramNz = spots[1].nz; this.boards.diagramCar = spots[1].car;
+    // where each board's face actually is (for "are you looking at it?")
+    const centre = o => new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3());
+    this.boards.diagramCentre = centre(this.boards.diagram); this.notice.centre = centre(this.notice.board);
     this.logCar = logAt.car;
     this.paint(this.notice.face, this.noticeCanvas(), 'notice');
     this.paint(this.boards.diagramFace, this.diagramCanvas(), 'diagram');
@@ -279,6 +284,14 @@ export class Carriage2 {
   setLamp(ok) {
     this.relayLamp?.traverse(m => { if (m.isMesh) { m.material.emissive.set(ok ? 0x30ff60 : 0xff2010); m.material.emissiveIntensity = ok ? 4 : 3; } });
   }
+  /** Tucked off the aisle at p: is it a booth, or other cover (beside a cabinet, desk, sideboard…)? */
+  coverAt(p) {
+    const car = THREE.MathUtils.clamp(Math.round(-p.z / 15), 0, 2);
+    const k = THREE.MathUtils.clamp(Math.round((-15 * car - p.z) / 1.9 + 3), 0, 6);
+    const what = this.layout?.[car]?.[p.x < 0 ? 'L' : 'R']?.[k];
+    return what === 'booth' || what === 'boothT' ? 'booth' : 'cover';
+  }
+
   correct() { return this.levelPos.every((v, i) => v === this.puzzle.ans[i]); }
 
   /** What's in reach (for prompts and E): the thing you're looking at most directly, among those close enough.
@@ -292,17 +305,18 @@ export class Carriage2 {
     }
     const front = (pos, nz) => (p.z - pos.z) * nz > 0.05;
     const db = this.boards.diagram ? Math.hypot(p.x - this.boards.diagram.position.x, p.z - this.boards.diagram.position.z) : 99;
-    if (db < 1.6 && front(this.boards.diagram.position, this.boards.diagramNz)) cands.push({ kind: 'diagram', d: db, pos: this.boards.diagram.position });
+    if (db < 1.6 && front(this.boards.diagram.position, this.boards.diagramNz)) cands.push({ kind: 'diagram', d: db, pos: this.boards.diagramCentre || this.boards.diagram.position, wall: true });
     const dn = this.notice ? Math.hypot(p.x - this.notice.pos.x, p.z - this.notice.pos.z) : 99;
-    if (dn < 1.6 && front(this.notice.pos, this.notice.nz)) cands.push({ kind: 'notice', d: dn, pos: this.notice.pos });
+    if (dn < 1.6 && front(this.notice.pos, this.notice.nz)) cands.push({ kind: 'notice', d: dn, pos: this.notice.centre || this.notice.pos, wall: true });
     const dr = this.relay ? Math.hypot(p.x - this.relay.position.x, p.z - this.relay.position.z) : 99;
-    if (this.relay && !this.solved && dr < 1.4) cands.push({ kind: 'relay', d: dr, pos: this.relay.position });
+    if (this.relay && !this.solved && dr < 1.4) cands.push({ kind: 'relay', d: dr, pos: this.relayCentre || this.relay.position, wall: true });
     let best = null, bs = Infinity;
     for (const c of cands) {
       let facing = 1;
       if (look) {
         const dx = c.pos.x - p.x, dy = c.pos.y - p.y, dz = c.pos.z - p.z, L = Math.hypot(dx, dy, dz) || 1;
         facing = (dx * look.x + dy * look.y + dz * look.z) / L;
+        if (c.wall && facing < 0.9) continue;                // things on the wall: only when you're looking right at them
       }
       const score = (c.d + 0.4) * (1.08 - facing);           // what you're looking at wins; distance breaks ties
       if (score < bs) { bs = score; best = c; }

@@ -14,6 +14,7 @@ import { Carriage2 } from './world/carriage2.js';
 import { Pad, BUTTON_KEYS, padText } from './game/pad.js';
 import { Music } from './game/music.js';
 import { DoorFx } from './game/doorfx.js';
+import { SwitchCutscene, SWITCH_CUTSCENE_LENGTH } from './game/cutscene.js';
 
 const params = new URLSearchParams(location.search);
 const LOW = params.get('q') === 'low';            // ?q=low : no shadows, lower resolution
@@ -137,7 +138,9 @@ function loadC2() {                       // one shared download (fetched in the
   if (c2Assets) return Promise.resolve(c2Assets);
   if (!c2Promise) c2Promise = (async () => {
     const shell = await assets.load('carriage2', undefined, f => { c2Prog = 0.75 * f; });
-    const kit = (await assets.load('c2_furniture', undefined, f => { c2Prog = 0.75 + 0.25 * f; })).scene;
+    const kit = (await assets.load('c2_furniture', undefined, f => { c2Prog = 0.75 + 0.2 * f; })).scene;
+    try { cutscene.setKit((await assets.load('switch_kit', undefined, f => { c2Prog = 0.95 + 0.05 * f; })).scene); }   // the track-switch cutscene's models
+    catch (e) { console.warn('switch_kit.glb missing: the track-switch cutscene will be skipped', e); }
     c2Prog = 1; c2Assets = { shell, kit }; return c2Assets;
   })().catch(e => { c2Promise = null; throw e; });
   return c2Promise;
@@ -156,6 +159,7 @@ async function buildWorld(n) {
 const tunnel = new Tunnel(scene);
 const creature = new Creature(scene, sfx);
 const doorFx = new DoorFx(scene);
+const cutscene = new SwitchCutscene(sfx);          // the track switch, seen from outside (carriage 2)
 creature.fx = doorFx;
 doorFx.onSlam = power => {                        // she slams the washroom door: the screen shakes, the pad kicks
   state.slam = Math.max(state.slam || 0, 0.6 * power);
@@ -420,6 +424,10 @@ function nextCarriage() {
     placePanel();
     setLoad(0.75, 'Getting ready…');
     await warmUp(1500);                                  // never more than 1.5 s
+    if (level === 2) {                                   // the track-switch cutscene, ready before it's needed
+      cutscene.build();
+      try { await Promise.race([renderer.compileAsync ? renderer.compileAsync(cutscene.scene, cutscene.camera) : null, wait(1200)]); } catch { /* not fatal */ }
+    }
     setLoad(1);
     await wait(Math.max(0, 900 - (performance.now() - shown)));   // long enough to read, no longer
     $('#loading').classList.add('hidden');
@@ -441,6 +449,7 @@ function nextCarriage() {
 
 addEventListener('keydown', e => {
   if (!$('#loading').classList.contains('hidden')) { if (bootReady && !e.repeat) finishBoot(); return; }   // still loading
+  if (state.cutscene) { if (e.code === 'Space' || e.code === 'KeyE') keys[e.code] = true; e.preventDefault(); return; }   // only "hold to skip"
   if (e.isTrusted && padMode && state.playing) { padMode = false; say(controlsHint()); }   // keyboard used: hints switch back
   if (e.code.startsWith('Arrow')) e.preventDefault();
   if (!$('#story').classList.contains('hidden')) {                  // reading the story: the game waits
@@ -463,8 +472,14 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => (keys[e.code] = false));
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 renderer.domElement.addEventListener('click', () => { if (state.playing && !state.over) renderer.domElement.requestPointerLock(); });
+// Chrome (mostly on Windows) sometimes reports one bogus, enormous mouse jump while the pointer is locked,
+// usually right after the lock is (re)gained: it would spin the view in a single frame. Those are ignored.
+let mouseSettle = 0;
+document.addEventListener('pointerlockchange', () => { mouseSettle = 2; });
 addEventListener('mousemove', e => {
-  if (document.pointerLockElement !== renderer.domElement || state.dying) return;
+  if (document.pointerLockElement !== renderer.domElement || state.dying || state.cutscene) return;
+  if (mouseSettle > 0) { mouseSettle--; return; }                               // first events after locking
+  if (Math.abs(e.movementX) > 300 || Math.abs(e.movementY) > 300) return;       // no real hand moves that far in one event
   state.yaw -= e.movementX * 0.0024;
   state.pitch = THREE.MathUtils.clamp(state.pitch - e.movementY * 0.002, -1.25, 1.25);
 });
@@ -642,15 +657,66 @@ function pullRelay() {
     // she does NOT know where you are: she heard the relay and comes to check that spot
     state.obj = 1; state.desperate = false; state.att = Math.min(Math.max(state.att, 55), 70);
     state.lastNoiseZ = c2.relay.position.z; state.lastKnown = c2.relay.position.clone(); state.perceiveT = 99; state.relayCheck = true;
-    setExitDoor(true); train.flare(0.9); creature.stun(TUNE.desperate.stun);
-    sfx.lever(); sfx.surge(); sfx.railScreech();
-    tunnel.setRoute(2); state.shake2 = 1.6; train.reseedLamps(level);
+    setExitDoor(true); tunnel.setRoute(2); train.reseedLamps(level);
     emergency.intensity = 0; state.critical = false;
     $('#objective').innerHTML = 'TRACK SWITCHED — THE DOOR IS GREEN<div class="small">It heard that. Get to the front without being seen.</div>';
+    sfx.lever();
+    playSwitchCutscene(() => {                       // back aboard: the jolt of the new track, and she heard it
+      train.flare(0.9); creature.stun(TUNE.desperate.stun);
+      sfx.surge(); sfx.railScreech(); state.shake2 = 1.6;
+      sfx.growl(Math.min(creatureDist(), 18), 0);
+    });
   } else {
     c2.wrong++; sfx.clank(); c2Noise(TUNE.c2.wrongNoise);
     state.lastKnown = c2.relay.position.clone(); state.perceiveT = 0;
     if (c2.wrong >= 2) { c2.wrong = 0; c2.lockT = TUNE.c2.lock; closeRelay(); note('The relay jams.'); }
+  }
+}
+
+// ---- the track-switch cutscene: the game freezes (her, the timer, everything) and you watch the
+// train take the new track from outside. The first time it plays through; after that, hold to skip.
+let cineSkipT = 0, cineFadeT = 0;
+function playSwitchCutscene(after) {
+  let seen = false;
+  try { seen = localStorage.getItem('ltSeenSwitch') === '1'; } catch { /* private mode */ }
+  state.cutscene = true; sfx.setChase(false);
+  for (const k in keys) keys[k] = false;
+  if (document.pointerLockElement) document.exitPointerLock?.();
+  document.body.classList.add('cinema');
+  cineSkipT = 0; $('#cineSkipBar').style.width = '0%';
+  $('#cineSkipText').textContent = padMode ? 'HOLD  Ⓐ  TO SKIP' : 'HOLD  SPACE  TO SKIP';
+  $('#cineSkip').classList.toggle('hidden', !seen);
+  $('#cineCaption').textContent = ''; state.cineCaption = `NOW ON ROUTE ${level} — HEADING FOR DAYLIGHT`;
+  const ok = cutscene.play(() => {
+    try { localStorage.setItem('ltSeenSwitch', '1'); } catch { /* ignore */ }
+    document.body.classList.remove('cinema');
+    state.cutscene = false; cineFadeT = 0.45;
+    for (const k in keys) keys[k] = false;
+    if (state.playing && !state.over && !state.paused) renderer.domElement.requestPointerLock?.();
+    after();
+  });
+  if (!ok) {                                         // models missing: no cutscene, just carry on
+    document.body.classList.remove('cinema'); state.cutscene = false; after();
+  }
+}
+function updateCutscene(dt, raw) {
+  if (cutscene.active) {
+    if (!$('#cineSkip').classList.contains('hidden')) {           // hold to skip (only once you've seen it)
+      cineSkipT = keys.Space || keys.KeyE ? cineSkipT + raw : Math.max(0, cineSkipT - raw * 2);
+      $('#cineSkipBar').style.width = `${Math.min(100, cineSkipT * 100)}%`;
+      if (cineSkipT >= 1) { cutscene.finish(); return; }
+    }
+    cutscene.update(dt);
+    const t = cutscene.t;
+    // the caption types itself out as the signal turns green, and fades before the end
+    const cap = $('#cineCaption'), n = Math.max(0, Math.floor((t - 3.7) * 30));
+    cap.textContent = state.cineCaption.slice(0, n);
+    cap.style.opacity = Math.max(0, Math.min(1, (SWITCH_CUTSCENE_LENGTH - 0.7 - t) / 0.6)).toFixed(2);
+    // fade in from black, fade out at the end
+    $('#cineFade').style.opacity = Math.max(0, Math.min(1, Math.max(1 - t / 0.35, (t - (SWITCH_CUTSCENE_LENGTH - 0.45)) / 0.45))).toFixed(3);
+  } else if (cineFadeT > 0) {
+    cineFadeT = Math.max(0, cineFadeT - raw);
+    $('#cineFade').style.opacity = (cineFadeT / 0.45).toFixed(3);
   }
 }
 
@@ -850,6 +916,7 @@ window.__music = music;
 const MENUS = [['#padLost', null], ['#story', '#storyGo'], ['#phones', '#phonesGo'], ['#c2intro', '#c2go'], ['#gameover', '#retry'], ['#demoEnd', '#playAgain'], ['#end', '#restart'], ['#howto', '#howtoNext'], ['#intro', '#start']];
 function padDown(i) {
   if (!$('#loading').classList.contains('hidden')) { if (bootReady) finishBoot(); return; }
+  if (state.cutscene) { if (i === 0) keys.KeyE = true; return; }   // only Ⓐ (hold to skip)
   if (!$('#controls').classList.contains('hidden')) {              // choosing how to play
     if (!$('#ctlMain').classList.contains('hidden')) { if (i === 0) $('#useController').click(); else if (i === 2) $('#useKeyboard').click(); }
     else if (!$('#ctlKb').classList.contains('hidden')) { if (i === 0) $('#useWasd').click(); else if (i === 2) $('#useArrows').click(); else if (i === 1) $('#ctlBack').click(); }
@@ -890,7 +957,7 @@ function pollPad(dt) {
     const now = performance.now();                                 // real time, so it works at any frame rate
     if (!state.yHold) state.yHold = now; else if (now - state.yHold > 600) { state.yHold = 0; openStory('brief'); }
   } else state.yHold = 0;
-  if (padMode && state.playing && !state.paused && !state.dying) {   // right stick looks around
+  if (padMode && state.playing && !state.paused && !state.dying && !state.cutscene) {   // right stick looks around
     state.yaw -= pad.rx * Math.abs(pad.rx) * 6.0 * dt;
     state.pitch = THREE.MathUtils.clamp(state.pitch - pad.ry * Math.abs(pad.ry) * 4.2 * dt, -1.25, 1.25);
   }
@@ -1169,6 +1236,8 @@ function tick(dt, t) {
     player: hideP, listener: p, zMin: Z_MIN() + 0.3, zMax: Z_MAX, doors: train.doors, esc: state.esc,
     huntSpeed: state.desperate ? TUNE.speed.sprint * TUNE.desperate.speedMult : 0,
     forceChance, lingerChance: TUNE.washroom.linger, onCatch: () => catchPlayer(), hiding: state.hiding,
+    // carriage 2 only: now and then she breaks into a light jog, seen you or not (more often as time runs out)
+    jogRate: level === 2 && !state.desperate ? (1 + (1 - Math.max(0, state.c2time) / TUNE.c2.time)) / 90 : 0,
     pan: pos => { tmp.set(pos.x - p.x, 0, pos.z - p.z).normalize(); return tmp.x * Math.cos(state.yaw) - tmp.z * Math.sin(state.yaw); },
   });
   // behind a closed washroom door you only hear her (and see her feet, the handle, the door): her body stays out of sight
@@ -1197,6 +1266,20 @@ function deathSequence(dt) {
 // -------------------------------------------------------------------- HUD
 const STAGE_COL = { calm: '#46dd83', uneasy: '#f3cb4d', stalked: '#ff8a3a', hunted: '#ff3b3b' };
 function hud(t) {
+  // carriage 2, crouched off the aisle: the objective line becomes a plain warning about the risk
+  const obj = $('#objective'), covered = level === 2 && !state.hiding && !state.desperate && state.sneaking && Math.abs(camera.position.x) > 0.5;
+  if (covered) {
+    const booth = c2.coverAt(camera.position) === 'booth';
+    const note = booth ? 'HIDING IN A BOOTH<div class="small">She sometimes checks booths, but she could get you. A washroom is safer.</div>'
+                       : 'IN COVER<div class="small">She sometimes checks hiding spots like this, but she could get you. A washroom is safer.</div>';
+    if (obj.innerHTML !== note) { if (!state.coverNote) state.objBackup = obj.innerHTML; else if (obj.innerHTML !== state.coverNote) state.objBackup = obj.innerHTML; obj.innerHTML = note; }
+    state.coverNote = note;
+  } else if (state.coverNote) {
+    if (obj.innerHTML === state.coverNote) obj.innerHTML = state.objBackup;   // put the objective back
+    state.coverNote = null;
+  }
+  const tag = padMode ? 'D-PAD ↓  BUTTONS  ·  ☰  INSTRUCTIONS' : 'M  KEYBINDS  ·  I  INSTRUCTIONS';   // always on screen, bottom right
+  const tagEl = $('#helpTag'); if (tagEl.textContent !== tag) tagEl.textContent = tag;
   const col = STAGE_COL[state.stage];
   $('#noise i').style.width = state.att + '%';
   $('#noise i').style.background = col;
@@ -1256,15 +1339,16 @@ function loop() {
   watchPerformance(raw);
   const t = clock.elapsedTime;
   pollPad(dt);
-  if (state.playing && !state.over && !state.paused) { tick(dt, t); hud(t); }
+  if (state.playing && !state.over && !state.paused && !state.cutscene) { tick(dt, t); hud(t); }
   else if (state.over && state.dying) creature.update(dt, {});
+  updateCutscene(dt, raw);
   train.update(t, dt, camera.position, creature.root.visible ? creature.pos : null);
   if (state.breach > 0 && train.rearLeaf) train.rearLeaf.updateMatrixWorld();
   tunnel.update(dt);
   redLight.intensity = 5 + Math.sin(t * 2.1) * 0.6;
   panelGlow.intensity = level !== 1 ? 0 : state.obj ? 0.5 : 0.22 + 0.1 * Math.sin(t * 3);
   // nothing is drawn behind a loading screen (weak devices load faster); the device check draws on its own
-  if (loadingEl.classList.contains('hidden')) renderer.render(scene, camera);
+  if (loadingEl.classList.contains('hidden')) renderer.render(cutscene.active ? cutscene.scene : scene, cutscene.active ? cutscene.camera : camera);
   requestAnimationFrame(loop);
 }
 loop();
@@ -1336,6 +1420,7 @@ function finishBoot() {
 bootChecks();
 
 addEventListener('resize', () => {
+  if (cutscene.camera) { cutscene.camera.aspect = innerWidth / innerHeight; cutscene.camera.updateProjectionMatrix(); }
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
@@ -1344,4 +1429,4 @@ addEventListener('resize', () => {
 // testing hook: run the simulation forward without rendering
 const advance = (secs, dt = 1 / 30) => { let t = clock.elapsedTime; for (let i = 0; i < secs / dt; i++) { t += dt; if (!state.over) { tick(dt, t); } else if (state.dying) creature.update(dt, {}); train.update(t, dt, camera.position, creature.pos); } hud(t); };
 
-window.__game = { openSearch, keys, c2, buildWorld, pullRelay, nextCarriage, getLevel: () => level, setLevel: n => { level = n; }, resetGame, interact, advance, startTransition, placePanel, panelSpot: () => panelSpot, scene, camera, train, state, assets, renderer, creature, TUNE, catchPlayer, enterWashroom, panel: () => panelModel };
+window.__game = { cutscene, openSearch, keys, c2, buildWorld, pullRelay, nextCarriage, getLevel: () => level, setLevel: n => { level = n; }, resetGame, interact, advance, startTransition, placePanel, panelSpot: () => panelSpot, scene, camera, train, state, assets, renderer, creature, TUNE, catchPlayer, enterWashroom, panel: () => panelModel };

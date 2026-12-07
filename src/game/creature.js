@@ -22,7 +22,7 @@ function swayStrands(m) {
 //   * If it SEES you hide it comes to the door. Otherwise it usually doesn't know.
 import * as THREE from 'three';
 
-const SPEED = { wander: 1.0, investigate: 1.4, stalk: 1.8, hunt: 3.35, toDoorSaw: 3.0, toDoor: 1.3, leave: 1.3 };
+const SPEED = { wander: 1.0, jog: 2.6, investigate: 1.4, stalk: 1.8, hunt: 3.35, toDoorSaw: 3.0, toDoor: 1.3, leave: 1.3 };
 
 export class Creature {
   constructor(scene, sfx) {
@@ -192,6 +192,7 @@ export class Creature {
     const dist = Math.hypot(P.x - p.x, P.z - p.z);
     let speed = 0, face = null;
 
+    if (this.state !== 'wander') this.jogT = 0;          // a jog only happens while she's wandering
     switch (this.state) {
       case 'notice':
         face = P;
@@ -203,6 +204,20 @@ export class Creature {
         break;
       case 'wander': {
         // short, unpredictable walks: stops, glances back, steps into seat bays, changes its mind
+        const L = g.listener || P;
+        if (!(this.jogT > 0) && g.jogRate && Math.random() < dt * g.jogRate && Math.hypot(L.x - p.x, L.z - p.z) > 6) {
+          this.jogT = 3 + Math.random() * 3;               // a light jog, for no reason you can see
+          this.look = 0; this.pause = 0;
+          for (let i = 0; i < 6; i++) {                     // somewhere well away, in either direction
+            this.target = this.pickWanderTarget(g);
+            if (Math.abs(this.target.z - p.z) > 6) break;
+          }
+        }
+        if (this.jogT > 0) {
+          this.jogT -= dt;
+          if (!this.target || Math.hypot(this.target.x - p.x, this.target.z - p.z) < 0.3) this.jogT = 0;
+          else { speed = Math.min(3.1, SPEED.jog * Math.sqrt(g.esc)); break; }   // a light jog: never near a chase or your sprint
+        }
         if (this.look > 0) {                       // looking back over its shoulder
           this.look -= dt; speed = 0;
           face = { x: p.x - Math.sin(this.lookYaw), z: p.z - Math.cos(this.lookYaw) };
@@ -307,10 +322,11 @@ export class Creature {
       }
       this.stepAcc += step;
       const stride = this.state === 'hunt' ? 0.55 : speed > 2.5 ? 1.1 : 0.7;
+      const jogging = this.state === 'wander' && this.jogT > 0;
       if (this.stepAcc > stride) {
         this.stepAcc = 0;
         const L = g.listener || P;          // volume = distance to YOU (the camera), not to where it thinks you are
-        this.sfx.creatureStep(Math.hypot(L.x - p.x, L.z - p.z), g.pan(p));
+        this.sfx.creatureStep(Math.hypot(L.x - p.x, L.z - p.z), g.pan(p), jogging ? 1.35 : 1);
       }
       if (this.state === 'hunt') {
         if (this.current !== 'Crawl') {               // dropping onto all fours: bones crack, a short contorted pause

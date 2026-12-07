@@ -50,7 +50,7 @@ export class Tunnel {
   }
 }
 
-function paintTunnelWall() {
+export function paintTunnelWall() {
   const c = document.createElement('canvas');
   c.width = 512; c.height = 256;
   const g = c.getContext('2d');
