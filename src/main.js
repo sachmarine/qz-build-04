@@ -139,8 +139,7 @@ function loadC2() {                       // one shared download (fetched in the
   if (!c2Promise) c2Promise = (async () => {
     const shell = await assets.load('carriage2', undefined, f => { c2Prog = 0.75 * f; });
     const kit = (await assets.load('c2_furniture', undefined, f => { c2Prog = 0.75 + 0.2 * f; })).scene;
-    try { cutscene.setKit((await assets.load('switch_kit', undefined, f => { c2Prog = 0.95 + 0.05 * f; })).scene); }   // the track-switch cutscene's models
-    catch (e) { console.warn('switch_kit.glb missing: the track-switch cutscene will be skipped', e); }
+    await loadKit(f => { c2Prog = 0.95 + 0.05 * f; });                     // the track-switch cutscene's models
     c2Prog = 1; c2Assets = { shell, kit }; return c2Assets;
   })().catch(e => { c2Promise = null; throw e; });
   return c2Promise;
@@ -160,6 +159,22 @@ const tunnel = new Tunnel(scene);
 const creature = new Creature(scene, sfx);
 const doorFx = new DoorFx(scene);
 const cutscene = new SwitchCutscene(sfx);          // the track switch, seen from outside (carriage 2)
+const loopScene = new SwitchCutscene(sfx, 'loop');  // carriage 1: the train breaks off the loop
+let activeCs = cutscene, kitPromise = null;
+/** The cutscene models: fetched once in the background during carriage 1, shared by both cutscenes. */
+function loadKit(onProgress) {
+  if (!kitPromise) kitPromise = assets.load('switch_kit', undefined, onProgress)
+    .then(g => {
+      cutscene.setKit(g.scene); loopScene.setKit(g.scene);
+      if (level === 1) setTimeout(() => {                 // get the loop cutscene ready while you search, so it starts without a hitch
+        loopScene.build();
+        try { renderer.compileAsync?.(loopScene.scene, loopScene.camera)?.catch(() => {}); } catch { /* not fatal */ }
+      }, 2500);
+      return g;
+    })
+    .catch(e => { console.warn('switch_kit.glb missing: the cutscenes will be skipped', e); kitPromise = null; });
+  return kitPromise;
+}
 creature.fx = doorFx;
 doorFx.onSlam = power => {                        // she slams the washroom door: the screen shakes, the pad kicks
   state.slam = Math.max(state.slam || 0, 0.6 * power);
@@ -213,28 +228,81 @@ assets.onChange('creature', gltf => creature.setModel(gltf));
 startDevClient({ assets });
 
 // ------------------------------------------------------------- the panel
+const panelProps = new THREE.Group(); scene.add(panelProps);              // suitcase / loose panel / hatch flap
+const propWood = new THREE.MeshStandardMaterial({ color: 0x3a2416, roughness: 0.7 });
+const propLeather = new THREE.MeshStandardMaterial({ color: 0x2a1a10, roughness: 0.55 });
+const propIron = new THREE.MeshStandardMaterial({ color: 0x1c1b1a, roughness: 0.6, metalness: 0.4 });
+const box = (w, h, d, mat) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+const yawQ = y => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), y);
+
+/** Every place the override can be, in the middle cars. Built from the carriage's seat markers. */
+function panelSpots() {
+  const mid = train.panelSpots.filter(s => s.carriage >= 1 && s.carriage <= train.count - 2);
+  const out = mid.map(s => ({ ...s, scale: 1 }));                        // between the seats · washroom · doorway archway
+  const seat = mid.filter(s => s.kind === 'seats');
+  const ceilY = x => 0.816 + Math.sqrt(1.904 ** 2 - x * x);               // the arched ceiling
+  for (const S of seat) {
+    const sx = Math.sign(S.pos.x), z = S.pos.z, id = `${S.carriage}${S.name}`;
+    const at = (x, y, zz) => new THREE.Vector3(x, y, zz);
+    out.push({ kind: 'rack', name: 'rack' + id, carriage: S.carriage, pos: at(sx * 1.28, 2.03, z + 0.3), quat: S.quat.clone(), scale: 0.45 });
+    for (const o of [-0.64, 0.64])
+      out.push({ kind: 'under', name: `under${o}` + id, carriage: S.carriage, pos: at(sx * 0.42, 0.14, z + o), quat: S.quat.clone(), scale: 0.42 });
+    out.push({ kind: 'ceiling', name: 'ceil' + id, carriage: S.carriage, pos: at(sx * 0.62, ceilY(0.62) - 0.03, z),
+               quat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2), scale: 0.45 });
+    // between this bay and the next one on the same side: the top of the back-to-back seats, and the wall pier between windows
+    const next = seat.find(o => o.carriage === S.carriage && Math.sign(o.pos.x) === sx && Math.abs(o.pos.z - z - 1.9) < 0.2);
+    if (next) {
+      const zb = (z + next.pos.z) / 2;
+      out.push({ kind: 'seatback', name: 'back' + id, carriage: S.carriage, pos: at(sx * 0.62, 1.36, zb), quat: yawQ(Math.PI), scale: 0.4 });
+      out.push({ kind: 'wall', name: 'wall' + id, carriage: S.carriage, pos: at(S.pos.x, 1.42, zb), quat: S.quat.clone(), scale: 0.7 });   // above the seat backs
+    }
+  }
+  const door = train.frontDoor();                                         // never right by the red door
+  return out.filter(s => !door || Math.abs(s.pos.z - door.pos.z) > 7);
+}
+
+function dressSpot(sp) {                                                  // the bits of scenery each hiding place needs
+  panelProps.clear();
+  const sx = Math.sign(sp.pos.x), side = new THREE.Vector3(0, 0, 1).applyQuaternion(sp.quat);
+  if (sp.kind === 'rack') {                                               // a suitcase on the rack, the panel half behind it
+    const c = box(0.36, 0.2, 0.5, propLeather); c.position.set(sx * 1.2, 2.0, sp.pos.z - 0.2); panelProps.add(c);
+    const h = box(0.04, 0.03, 0.16, propIron); h.position.set(sx * 1.02, 2.11, sp.pos.z - 0.2); panelProps.add(h);
+  } else if (sp.kind === 'wall') {                                        // a loose wall panel hanging open
+    const flap = box(0.04, 0.62, 0.48, propWood);
+    const hinge = new THREE.Group(); hinge.position.set(sp.pos.x - sx * 0.02, sp.pos.y, sp.pos.z + 0.25);
+    flap.position.set(0, 0, -0.24); hinge.add(flap); hinge.rotation.y = sx * 0.55; panelProps.add(hinge);
+  } else if (sp.kind === 'ceiling') {                                     // a hatch hanging open next to it
+    const hinge = new THREE.Group(); hinge.position.set(sp.pos.x, sp.pos.y - 0.01, sp.pos.z - 0.16);
+    const flap = box(0.3, 0.02, 0.3, propWood); flap.position.set(0, 0, -0.15); hinge.add(flap); hinge.rotation.x = -1.0; panelProps.add(hinge);
+    const rim = box(0.34, 0.03, 0.34, propIron); rim.position.set(sp.pos.x, sp.pos.y + 0.03, sp.pos.z); panelProps.add(rim);
+  }
+  panelProps.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+}
+
 function placePanel(name, carriage) {
   panelModel.visible = level === 1;
+  panelProps.visible = level === 1;
   if (level !== 1) return;
-  // Three kinds of hiding place, spread over the middle carriages (never the starting or exit carriage):
-  //   between the seats (leg height) · inside a washroom · between carriages beside a doorway
-  const all = train.panelSpots.filter(s => s.carriage >= 1 && s.carriage <= train.count - 2);
-  const byKind = k => all.filter(s => s.kind === k && !(k === 'seats' && train.washrooms.some(w => s.pos.distanceTo(w.doorFace) < 1.3)));
-  const r = Math.random();
-  const kind = r < TUNE.panelOdds.seats ? 'seats' : r < TUNE.panelOdds.seats + TUNE.panelOdds.washroom ? 'washroom' : 'between';
-  const pool = byKind(kind).length ? byKind(kind) : byKind('seats');
+  const all = panelSpots();
+  // where it is: weighted between every kind of hiding place
+  const W = { seats: 0.18, washroom: 0.12, between: 0.1, rack: 0.14, under: 0.13, seatback: 0.12, wall: 0.12, ceiling: 0.09 };
+  let r = Math.random() * Object.values(W).reduce((a, b) => a + b, 0), kind = 'seats';
+  for (const [k, w] of Object.entries(W)) { if ((r -= w) < 0) { kind = k; break; } }
+  const pool = all.filter(s => s.kind === kind).length ? all.filter(s => s.kind === kind) : all.filter(s => s.kind === 'seats');
   panelSpot = all.find(s => s.name === name && s.carriage === carriage) || pool[Math.floor(Math.random() * pool.length)];
   panelModel.position.copy(panelSpot.pos);
   panelModel.quaternion.copy(panelSpot.quat);
+  panelModel.scale.setScalar(panelSpot.scale || 1);
   panelModel.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  panelGlow.position.copy(panelSpot.pos).add(new THREE.Vector3(0, 0, 0.35).applyQuaternion(panelSpot.quat));
+  panelGlow.position.copy(panelSpot.pos).add(new THREE.Vector3(0, 0, 0.35 * (panelSpot.scale || 1)).applyQuaternion(panelSpot.quat));
+  dressSpot(panelSpot);
   setPanelState(state.obj);
 }
 function setPanelState(active) {
   const lever = panelModel.getObjectByName('Lever');
   if (lever) lever.rotation.x = active ? -1.1 : 0;
   const red = panelModel.getObjectByName('Indicator_0'), green = panelModel.getObjectByName('Indicator_1');
-  if (red?.material) red.material.emissiveIntensity = active ? 0 : 0.9;
+  if (red?.material) red.material.emissiveIntensity = active ? 0 : 0.4;
   if (green?.material) green.material.emissiveIntensity = active ? 4 : 0;
   panelGlow.color.set(active ? 0x30ff60 : 0xff2010);
 }
@@ -276,7 +344,7 @@ function resetGame() {
   creature.reset(-34 - Math.random() * 10);           // far ahead, wandering
   sfx.setChase(false);
   setExitDoor(false);
-  $('#objective').innerHTML = 'FIND THE DRIVER\'S OVERRIDE<div class="small">Search the carriages · seats, washrooms, between the doors</div>';
+  $('#objective').innerHTML = 'FIND THE DRIVER\'S OVERRIDE<div class="small">Search the middle cars · it glows faintly red · look up, look back, crouch</div>';
   say(controlsHint());
   $('#redfilter').style.opacity = 0;
   $('#gameover').classList.add('hidden');
@@ -304,7 +372,7 @@ function startBreach() {
   creature.hold(9.2);
   train.setRearDoor(true);
   $('#objective').innerHTML = level === 2
-    ? 'SWITCH THE TRAIN TOWARD DAYLIGHT<div class="small">Find 3 clues · set the signal relay · TAB notebook</div>'
+    ? 'SWITCH THE TRAIN TOWARD DAYLIGHT<div class="small">Find 4 clues · set the signal relay · TAB notebook</div>'
     : 'IT\'S BREAKING THROUGH<div class="small">Find the override · or hide before the door gives way</div>';
 }
 
@@ -325,8 +393,8 @@ function updateBreach(dt) {
     creature.breakIn(6.6, camera.position.z);
     state.att = Math.max(state.att, 55);                 // it comes in searching
     $('#objective').innerHTML = level === 2
-      ? 'SWITCH THE TRAIN TOWARD DAYLIGHT<div class="small">It\'s inside · log in a drawer · diagram and notice on the walls · relay by the door you came in</div>'
-      : 'FIND THE DRIVER\'S OVERRIDE<div class="small">It\'s inside · seats, washrooms, between the doors</div>';
+      ? 'SWITCH THE TRAIN TOWARD DAYLIGHT<div class="small">It\'s inside · 4 clues: the log and Hale\'s note (a drawer, a seat or a table) · the diagram and notice (on the walls) · relay by the door you came in</div>'
+      : 'FIND THE DRIVER\'S OVERRIDE<div class="small">It\'s inside · it glows faintly red · look up, look back, crouch</div>';
   }
 }
 
@@ -397,9 +465,10 @@ function updateScares(dt) {
   const a = $('#alert');
   a.innerHTML = S.t + (S.s ? `<div class="small">${S.s}</div>` : '');
   a.classList.remove('show'); void a.offsetWidth; a.classList.add('show');
-  if (S.real) {                                   // it really does come to check, roughly where you are
-    state.att = Math.max(state.att, S.att);
-    state.lastNoiseZ = camera.position.z + (Math.random() - 0.5) * 8;
+  if (S.real) {                                   // it really does come: to where you WERE (jogging for a glimpse, walking for a sound)
+    const spot = camera.position.clone(); spot.z += (Math.random() - 0.5) * 5;
+    if (creature.searchAt(spot, S.t.includes('GLIMPSE'))) state.att = Math.max(state.att, 30);   // the bar stays low: it isn't hunting you
+    else { state.att = Math.max(state.att, S.att); state.lastNoiseZ = spot.z; }
   }
 }
 
@@ -480,9 +549,15 @@ addEventListener('mousemove', e => {
   if (document.pointerLockElement !== renderer.domElement || state.dying || state.cutscene) return;
   if (mouseSettle > 0) { mouseSettle--; return; }                               // first events after locking
   if (Math.abs(e.movementX) > 300 || Math.abs(e.movementY) > 300) return;       // no real hand moves that far in one event
-  state.yaw -= e.movementX * 0.0024;
-  state.pitch = THREE.MathUtils.clamp(state.pitch - e.movementY * 0.002, -1.25, 1.25);
+  look(-e.movementX * 0.0024, -e.movementY * 0.002);
 });
+/** Turn the view. During a washroom door animation the input is kept and added on top of the scripted walk. */
+function look(dYaw, dPitch) {
+  const T = state.trans;
+  if (T) { T.dYaw += dYaw; T.dPitch += dPitch; return; }
+  state.yaw += dYaw;
+  state.pitch = THREE.MathUtils.clamp(state.pitch + dPitch, -1.25, 1.25);
+}
 
 const creatureDist = () => Math.hypot(camera.position.x - creature.pos.x, camera.position.z - creature.pos.z);
 
@@ -520,16 +595,16 @@ function c2Interact(n) {
   const dark = !state.flash && n.kind !== 'relay';
   if (n.kind === 'search') {
     const s = n.s;
+    if (!s.opened && (s.kind === 'table' || s.kind === 'seat')) return openSearch(s, true);   // paper: just pick it up, silently
     if (!s.opened) { state.ease = { s, t: 0 }; return; }       // hold E = ease it open quietly, tap = yank it
     if (dark) return note('Too dark to read — press F for your flashlight');
-    if (s.content === 'log') { c2.found.log = true; showDoc('Maintenance log', c2.logText()); }
-    else showDoc(s.content[0], s.content[1]);
+    readFound(s);
   } else if (dark) note('Too dark to read — press F for your flashlight');
   else if (n.kind === 'diagram') { c2.found.diagram = true; showDoc('Railway diagram', c2.diagramText()); }
   else if (n.kind === 'notice') { c2.found.notice = true; showDoc('Notice', c2.noticeText()); }
   else if (n.kind === 'relay') {
     const f = c2.found;
-    if (!(f.log && f.diagram && f.notice)) return note(`The relay won't move without the right settings. Missing: ${missingList().join(', ')}.`);
+    if (!c2.allFound()) return note(`The relay won't move without the right settings. Missing: ${c2.missing().join(', ')}.`);
     if (c2.lockT > 0) return note(`The relay is jammed — ${Math.ceil(c2.lockT)} s`);
     state.panelMode = true; drawRelay(); $('#relayUI').classList.remove('hidden');
   }
@@ -539,7 +614,11 @@ function openSearch(s, quiet) {
   if (quiet) { sfx.click(); c2Noise(TUNE.c2.quietNoise, true); }
   else { sfx.drawer(); c2Noise(TUNE.c2.searchNoise); }
   if (!state.flash) return note('Too dark to read — press F for your flashlight, then E again');
+  readFound(s);
+}
+function readFound(s) {                                  // what was in it: a clue, or just junk
   if (s.content === 'log') { c2.found.log = true; showDoc('Maintenance log', c2.logText()); }
+  else if (s.content === 'note') { c2.found.note = true; showDoc("Hale's note", c2.noteText()); }
   else showDoc(s.content[0], s.content[1]);
 }
 function updateEase(dt) {
@@ -561,18 +640,16 @@ function toggleNotebook() {
   if (!nb.classList.contains('hidden')) return nb.classList.add('hidden');
   const f = c2.found, parts = [];
   if (f.log) parts.push(c2.logText());
+  if (f.note) parts.push(c2.noteText());
   if (f.diagram) parts.push(c2.diagramText());
   if (f.notice) parts.push(c2.noticeText());
-  const n = [f.log, f.diagram, f.notice].filter(Boolean).length;
-  nb.innerHTML = `<h3>NOTEBOOK — ${n}/3 clues</h3>` + (parts.length ? '<div class="cards">' + parts.map(t => `<pre>${t.replace(/</g, '&lt;')}</pre>`).join('') + '</div>' : '<p>Nothing yet. Search drawers, read the walls.</p>') + '<div class="small">TAB — close</div>';
+  const n = c2.foundCount();
+  nb.innerHTML = `<h3>NOTEBOOK — ${n}/4 clues</h3>` + (parts.length ? '<div class="cards">' + parts.map(t => `<pre>${t.replace(/</g, '&lt;')}</pre>`).join('') + '</div>' : '<p>Nothing yet. Search drawers, booth seats and booth tables, and read the walls.</p>') + '<div class="small">TAB — close</div>';
   nb.classList.remove('hidden');
 }
-function missingList() {
-  const f = c2.found;
-  return [!f.log && 'the maintenance log (a drawer)', !f.diagram && 'the railway diagram (on a wall)', !f.notice && 'the warning notice (on a wall)'].filter(Boolean);
-}
+function missingList() { return c2.missing(); }
 function missingClues() {
-  const f = c2.found, m = [!f.log && 'the maintenance log (a drawer)', !f.diagram && 'the railway diagram (on a wall)', !f.notice && 'the warning notice (on a wall)'].filter(Boolean);
+  const m = c2.missing();
   return m.length ? `<div class="small" style="color:#e0a070;margin-bottom:6px">You haven't found ${m.join(', ')} yet.</div>` : '';
 }
 function drawRelay() {
@@ -611,16 +688,16 @@ function helpGuide() {
   const sec = (h, t) => `<div class="sec"><h3>${h}</h3><p>${t}</p></div>`;
   let h = `<div class="logo" style="font-size:28px;letter-spacing:6px">HOW THIS<br/><span>CARRIAGE WORKS</span></div><p class="lead">Carriage ${level}/${TUNE.run.carriages} · the game is <b>NOT</b> paused · read this somewhere safe</p>`;
   if (level === 1) {
-    h += sec('🔴 FIND THE OVERRIDE', 'A panel with a faint red glow is hidden in one of the middle cars: between the seats, inside a washroom, or beside a doorway between cars. Look at it and press <b>Q</b> to pull its lever.');
+    h += sec('🔴 FIND THE OVERRIDE', 'A panel with a faint red glow is hidden somewhere in the middle cars: between or under the seats, on top of the seat backs, up on the luggage racks, behind a loose wall panel, in a ceiling hatch, in a washroom, or in a doorway between cars (never right by the red door). It makes no sound: look for its faint red glow. Look at it and press <b>Q</b> to pull its lever.');
     h += sec('🟢 REACH THE GREEN DOOR', 'Pulling the lever turns the door at the very front green. Go through it to reach the next carriage.');
     h += sec('👁 STAY UNNOTICED', 'Noise fills the <b>ATTENTION</b> bar: sprinting fast, walking slowly, sneaking barely. When it is full, it hunts you. Your flashlight lets it see you from much further away. Crouching (<b>C</b>) makes you harder to see.');
     h += sec('🚪 HIDE', 'Washrooms hide you for 45 seconds. If it forces the door, <b>hold E</b> to brace it.');
     h += sec('⏱ 15:00', 'When the clock runs out, she knows where you are and comes for you. The override still works if you can reach it.');
-    h += sec('⚠ AFTER THE OVERRIDE', 'The surge stuns it for 3 seconds. Then it always knows where you are and is faster than you. Hide in a washroom to break the chase, or run for the green door.');
+    h += sec('⚠ AFTER THE OVERRIDE', 'You see the train break off the loop (after the first time, hold <b>SPACE</b> / <b>Ⓐ</b> to skip). The surge stuns it for 3 seconds. Then it always knows where you are and is faster than you. Hide in a washroom to break the chase, or run for the green door.');
   } else {
-    h += sec('🎯 GOAL', 'Find 3 clues → set the relay → pull it → run to the green door at the far end.');
-    h += sec('🧩 CLUES', '<b>Log</b>: in a random drawer, in any of the three cars. Lever settings as symbols; one is smudged.<br/><b>Diagram</b> and <b>notice</b>: each on a random wall: an end wall or a partition between the seats. The three are never all in one car. The diagram turns symbols into numbers; the notice says how the smudged lever changed.<br/><b>TAB</b> notebook keeps every clue you have found.');
-    h += sec('🎚 RELAY', 'Always in the <b>back car, by the door you came in</b>. Locked until you have found all 3 clues. <b>E</b> step up · <b>1 2 3</b> click a lever · <b>Q</b> pull. Wrong pulls are loud; two jam it for 20 s.');
+    h += sec('🎯 GOAL', 'Find 4 clues → set the relay → pull it → run to the green door at the far end.');
+    h += sec('🧩 CLUES', '<b>Two on the walls</b>: the <b>diagram</b> and the <b>notice</b>, each on an end wall or a partition between the seats. The diagram turns symbols into numbers; the notice says how one smudged lever changed.<br/><b>Two hidden</b>: the <b>maintenance log</b> and <b>Hale\'s note</b>, each in a drawer, on a booth seat, or on a booth table. The log gives the lever settings as symbols (one smudged, one torn out); the note says where the torn-out lever sits.<br/>The four are never all in one car. <b>TAB</b> notebook keeps every clue you have found.');
+    h += sec('🎚 RELAY', 'Always in the <b>back car, by the door you came in</b>. Locked until you have found all 4 clues. <b>E</b> step up · <b>1 2 3</b> click a lever · <b>Q</b> pull. Wrong pulls are loud; two jam it for 20 s.');
     h += sec('👁 IT IS PARTLY BLIND', 'It hunts by <b>sound and movement</b> more than sight. Stay low and still. Your flashlight gives you away, but you need it to read.');
     h += sec('🚪 HIDE', 'Washrooms, or crouch in a booth with your light off. <b>It sometimes checks booths.</b>');
     h += sec('⏱ 15:00', 'At <b>0:00</b> it knows where you are. When you pull the relay it hears it and comes to check: <b>get moving</b>, quietly, to the green door at the far end.');
@@ -676,9 +753,10 @@ function pullRelay() {
 // ---- the track-switch cutscene: the game freezes (her, the timer, everything) and you watch the
 // train take the new track from outside. The first time it plays through; after that, hold to skip.
 let cineSkipT = 0, cineFadeT = 0;
-function playSwitchCutscene(after) {
+function playSwitchCutscene(after, cs = cutscene, caption = `NOW ON ROUTE ${level} — HEADING FOR DAYLIGHT`, seenKey = 'ltSeenSwitch') {
   let seen = false;
-  try { seen = localStorage.getItem('ltSeenSwitch') === '1'; } catch { /* private mode */ }
+  try { seen = localStorage.getItem(seenKey) === '1'; } catch { /* private mode */ }
+  activeCs = cs;
   state.cutscene = true; sfx.setChase(false);
   for (const k in keys) keys[k] = false;
   if (document.pointerLockElement) document.exitPointerLock?.();
@@ -686,9 +764,9 @@ function playSwitchCutscene(after) {
   cineSkipT = 0; $('#cineSkipBar').style.width = '0%';
   $('#cineSkipText').textContent = padMode ? 'HOLD  Ⓐ  TO SKIP' : 'HOLD  SPACE  TO SKIP';
   $('#cineSkip').classList.toggle('hidden', !seen);
-  $('#cineCaption').textContent = ''; state.cineCaption = `NOW ON ROUTE ${level} — HEADING FOR DAYLIGHT`;
-  const ok = cutscene.play(() => {
-    try { localStorage.setItem('ltSeenSwitch', '1'); } catch { /* ignore */ }
+  $('#cineCaption').textContent = ''; state.cineCaption = caption;
+  const ok = cs.play(() => {
+    try { localStorage.setItem(seenKey, '1'); } catch { /* ignore */ }
     document.body.classList.remove('cinema');
     state.cutscene = false; cineFadeT = 0.45;
     for (const k in keys) keys[k] = false;
@@ -700,6 +778,7 @@ function playSwitchCutscene(after) {
   }
 }
 function updateCutscene(dt, raw) {
+  const cutscene = activeCs;
   if (cutscene.active) {
     if (!$('#cineSkip').classList.contains('hidden')) {           // hold to skip (only once you've seen it)
       cineSkipT = keys.Space || keys.KeyE ? cineSkipT + raw : Math.max(0, cineSkipT - raw * 2);
@@ -733,10 +812,13 @@ function pullLever() {
     state.lastNoiseZ = camera.position.z;
     setPanelState(true);
     setExitDoor(true);
-    train.flare(0.9);
-    creature.stun(TUNE.desperate.stun);
-    sfx.lever(); sfx.surge();
+    sfx.lever();
     $('#objective').innerHTML = 'THE DOOR IS GREEN — GET OUT<div class="small">The surge stunned it. It is desperate now.</div>';
+    // outside: the train breaks off the loop. Back aboard: the surge, and she is stunned, then desperate
+    playSwitchCutscene(() => {
+      train.flare(0.9); creature.stun(TUNE.desperate.stun);
+      sfx.surge(); sfx.railScreech(); state.shake2 = 1.2;
+    }, loopScene, 'OFF THE LOOP — NOW ON ROUTE 1', 'ltSeenLoop');
   }
 }
 
@@ -751,6 +833,8 @@ function enterWashroom(wc) {
   state.wcTimer = TUNE.hideLimit;
   state.wcBeep = 4;
   startTransition('enter', wc);
+  // she was right on your heels: you don't get the door shut in time
+  if (creature.state === 'hunt' && d < (state.desperate ? 3.0 : 2.4)) state.trans.grab = true;
   if (state.saw) creature.goToDoor(wc, true);
   else {
     if (state.att >= TUNE.stages.hunted) state.att = state.desperate ? 92 : 80;     // it lost you (but keeps searching when desperate)
@@ -761,9 +845,11 @@ function enterWashroom(wc) {
 function leaveWashroom() {
   const wc = state.hiding;
   state.graceT = 3.2;                                          // a moment to slip away before it registers you
-  const near = Math.hypot(creature.pos.x - wc.doorPos.x, creature.pos.z - wc.doorPos.z) < 3.2;
+  const d = Math.hypot(creature.pos.x - wc.doorPos.x, creature.pos.z - wc.doorPos.z);
   startTransition('exit', wc);
-  if (near && ['linger', 'rattle', 'toDoor', 'force'].includes(creature.state)) {
+  // she's at your door (any part of a visit, including walking off or her fake leave), or simply standing right outside it
+  // she's at your door (any part of a visit, including walking off or her fake leave), or simply standing right outside it
+  if ((d < 3.2 && ['linger', 'rattle', 'toDoor', 'force', 'leave', 'away'].includes(creature.state)) || (d < 2.2 && creature.state !== 'outside')) {
     state.trans.doom = true;                                   // it was waiting: it gets you as the door opens
   }
 }
@@ -780,7 +866,7 @@ function startTransition(type, wc) {
   const out = new THREE.Vector3(wc.doorPos.x, TUNE.eye, wc.doorPos.z);
   const start = camera.position.clone();
   state.trans = { type, wc, t: 0, start, thr, end: type === 'enter' ? inside : out, yaw0: state.yaw, pitch0: state.pitch,
-                  yawIn: yawToward(thr, inside), yawDoor: yawToward(inside, out), yawOut: yawToward(inside, out), closed: false };
+                  yawIn: yawToward(thr, inside), yawDoor: yawToward(inside, out), yawOut: yawToward(inside, out), closed: false, dYaw: 0, dPitch: 0 };
   sfx.doorOpen();
 }
 
@@ -791,14 +877,15 @@ function updateTransition(dt) {
   const open = smooth(seg(t, 0, 0.35)) * (1 - smooth(seg(t, T.type === 'enter' ? 1.1 : 1.05, T.type === 'enter' ? 1.4 : 1.35)));
   wc.door.rotation.y = wc.baseRot - 1.35 * open;
   if (T.doom && t > 0.3) { T.doom = false; state.trans = null; return catchPlayer('It was waiting outside the door.'); }
+  if (T.grab && t > 0.45) { T.grab = false; state.trans = null; state.hiding = null; return catchPlayer('It caught you in the doorway.'); }
   const a = smooth(seg(t, 0.2, 0.72)), b = smooth(seg(t, 0.72, 1.1));
   camera.position.copy(T.start).lerp(T.thr, a).lerp(T.end, b);
   if (T.type === 'enter') {
-    state.yaw = lerpAngle(lerpAngle(T.yaw0, T.yawIn, smooth(seg(t, 0, 0.45))), T.yawDoor, smooth(seg(t, 0.95, 1.4)));
+    state.yaw = lerpAngle(lerpAngle(T.yaw0, T.yawIn, smooth(seg(t, 0, 0.45))), T.yawDoor, smooth(seg(t, 0.95, 1.4))) + T.dYaw;
   } else {
-    state.yaw = lerpAngle(T.yaw0, T.yawOut, smooth(seg(t, 0, 0.35)));
+    state.yaw = lerpAngle(T.yaw0, T.yawOut, smooth(seg(t, 0, 0.35))) + T.dYaw;
   }
-  state.pitch = T.pitch0 * (1 - smooth(seg(t, 0, 0.4)));
+  state.pitch = THREE.MathUtils.clamp(T.pitch0 + T.dPitch, -1.25, 1.25);          // your view stays where you put it
   if (!T.closed && open < 0.05 && t > 1.0) { T.closed = true; sfx.doorClose(); }
   if (t >= 1.42) {
     wc.door.rotation.y = wc.baseRot;
@@ -824,16 +911,59 @@ function catchPlayer(reason = 'The Mourner caught you.') {
   $('#keys').classList.add('hidden'); guideKind = null;
   if (state.dying || state.over) return;
   state.dying = true;
-  state.deathT = 0;
+  state.deathT = 0; state.scareCut = false;
   state.deathReason = reason;
   if (state.hiding) state.hiding.door.rotation.y = state.hiding.baseRot - 1.3;   // the door bursts open
-  creature.lunge(camera);
+  // four kinds of kill, never the same one twice in a row
+  const kinds = ['lunge', 'behind', 'loom', 'twist'].filter(k => k !== state.lastScare);
+  const fromCeiling = creature.ceilK > 0.5;
+  // from the ceiling on the dash for the green door: she passes over your head and kills you from IN FRONT, where you're looking
+  const kind = state.scare = state.lastScare = fromCeiling ? (level === 1 && state.obj ? (Math.random() < 0.5 ? 'neck' : 'dropfront') : 'drop')
+                                                         : kinds[Math.floor(Math.random() * kinds.length)];
+  state.scareHit = false; state.yaw0 = state.yaw; state.eye0 = camera.position.clone(); state.neckSet = false; state.neckMax = 0; state.neckS = 0; state.landed = false;
+  const fwd = new THREE.Vector3(-Math.sin(state.yaw), 0, -Math.cos(state.yaw));
+  camera.rotation.set(0, state.yaw, 0, 'YXZ');
   sfx.setChase(false);
-  sfx.death();
+  if (kind === 'lunge') { creature.lunge(camera); scareHit(); }
+  else if (kind === 'behind') {                         // a breath on your neck... you turn, and she is there
+    creature.scarePose('Scare'); creature.placeFace(camera.position, fwd.clone().negate(), 0.5);
+    sfx.growl(0.6, 0);
+  } else if (kind === 'loom') {                         // knocked to the floor; she bends over you
+    const eye = new THREE.Vector3(camera.position.x, 0.4, camera.position.z);
+    const dir = fwd.clone().multiplyScalar(Math.cos(1.0)).add(new THREE.Vector3(0, Math.sin(1.0), 0));
+    creature.scarePose('Loom'); creature.placeFace(eye, dir, 0.6, 0.06);
+    sfx.burst({ freq: 90, gain: 1.6, dur: 0.35 });
+  } else if (kind === 'neck' || kind === 'dropfront') {   // scuttling over your head, past you... (she appears in front at 0.35 s)
+    creature.scarePose(kind === 'neck' ? 'Twist' : 'Scare'); creature.root.visible = false;
+    for (let i = 0; i < 9; i++) {
+      const k = i / 8;
+      sfx.burst({ freq: 170 + Math.random() * 60, gain: 0.9 * (1 - Math.abs(k - 0.5)), dur: 0.05, delay: i * 0.038 });   // claws on the roof, right over you
+      sfx.burst({ freq: 2400, q: 2, type: 'bandpass', gain: 0.25, dur: 0.02, delay: i * 0.038 + 0.01 });
+    }
+  } else if (kind === 'drop') {                         // caught from the ceiling: you look up, she's hanging right above you... then she drops
+    state.dropDir = fwd.clone().multiplyScalar(Math.cos(1.05)).add(new THREE.Vector3(0, Math.sin(1.05), 0));
+    creature.scarePose('Scare'); creature.root.rotation.z = Math.PI;
+    creature.placeFace(camera.position, state.dropDir, 0.95, 0.1);
+    sfx.growl(0.9, 0);
+  } else {                                              // she stands there; her head cracks over sideways... then she's on you
+    creature.scarePose('Twist'); creature.placeFace(camera.position, fwd, 1.0);
+    sfx.growl(1.0, 0);
+  }
+  if (['loom', 'twist', 'drop', 'neck', 'dropfront'].includes(kind)) flashlight.visible = true;   // so you see her face, not a silhouette
+  $('#hud').style.visibility = 'hidden';
+  if (padMode) pad.rumble(900, 1, 1);
+}
+function scareHit() {                                    // the moment of the scare: shriek, flash, rumble
+  if (state.scareHit) return;
+  state.scareHit = state.deathT || 0.0001;
+  sfx.jumpscare();
+  $('#scareFlash').style.opacity = 1;
+  if (padMode) pad.rumble(700, 1, 1);
 }
 
 function showGameOver() {
   state.over = true;
+  $('#hud').style.visibility = '';
   train.chase = false;
   document.exitPointerLock();
   $('#goreason').textContent = `${state.deathReason} Carriage ${level}/${TUNE.run.carriages}. TRY AGAIN restarts this carriage.`;
@@ -902,7 +1032,7 @@ $('#useWasd').onclick = () => startPlaying('wasd', false);
 $('#useArrows').onclick = () => startPlaying('arrows', false);
 
 // ------------------------------------------------------------ music
-const music = new Music('./assets/music/theme.mp3');
+const music = new Music('./assets/music/theme.mp3', 0.22);            // the piano: quietly underneath
 const MUSIC_SCREENS = ['#loading', '#intro', '#howto', '#controls', '#story', '#phones', '#c2intro', '#gameover', '#end', '#demoEnd'];
 let musicUntil = 0;
 let musicT = performance.now();
@@ -958,8 +1088,7 @@ function pollPad(dt) {
     if (!state.yHold) state.yHold = now; else if (now - state.yHold > 600) { state.yHold = 0; openStory('brief'); }
   } else state.yHold = 0;
   if (padMode && state.playing && !state.paused && !state.dying && !state.cutscene) {   // right stick looks around
-    state.yaw -= pad.rx * Math.abs(pad.rx) * 6.0 * dt;
-    state.pitch = THREE.MathUtils.clamp(state.pitch - pad.ry * Math.abs(pad.ry) * 4.2 * dt, -1.25, 1.25);
+    look(-pad.rx * Math.abs(pad.rx) * 6.0 * dt, -pad.ry * Math.abs(pad.ry) * 4.2 * dt);
   }
 }
 // red pulse at the screen edges, in time with the heartbeat (stronger the closer she is)
@@ -1119,7 +1248,7 @@ function tick(dt, t) {
     const feel = sneaking ? TUNE.sight.feelSneak : sprinting ? TUNE.sight.feelSprint : moving ? TUNE.sight.feelWalk : TUNE.sight.feelSneak;
     const boothed = level === 2 && !state.desperate && sneaking && inSeats;      // crouched in a booth: it can't hear you breathe from the aisle
     if (!walled && d < (boothed ? TUNE.c2.sight.booth : feel)) state.seen = true;
-    if (boothed && creature.state === 'wander' && d < 5 && Math.random() < dt * 0.03) {
+    if (boothed && creature.state === 'wander' && d < 5 && Math.random() < dt * (c2.coverAt(p) === 'booth' ? 0.02 : 0.01)) {   // she checks your hiding spot: 2% a second in a booth, 1% in other cover
       creature.target = new THREE.Vector3(Math.sign(p.x) * 0.95, 0, p.z); creature.pace = 0.9;    // it checks a booth: yours
     }                          // it hears you right behind it
     if (state.desperate && sprinting) state.seen = true;                 // desperate: it hears you sprint anywhere on the train
@@ -1188,18 +1317,25 @@ function tick(dt, t) {
   if (!state.hiding) {
     const pd = Math.hypot(p.x - panelModel.position.x, p.z - panelModel.position.z);
     const door = train.frontDoor();
-    if (level === 1 && pd < 1.6 && !state.obj && panelSpot.wcId == null) state.near = 'panel';   // never through a washroom wall
+    const plain = ['seats', 'between'].includes(panelSpot.kind);
+    const front = panelSpot.kind !== 'seatback' || new THREE.Vector3(0, 0, 1).applyQuaternion(panelSpot.quat).dot(_v2.copy(camera.position).sub(panelModel.position)) > 0;
+    if (level === 1 && pd < (plain ? 1.6 : 2.1) && !state.obj && panelSpot.wcId == null && (plain || (lookingAtPanel() && front))) state.near = 'panel';   // the hidden ones: only once you've spotted them
     else if (state.obj && door && Math.abs(p.z - door.pos.z) < 1.4 && Math.abs(p.x) < 0.6) state.near = 'exit';
     else {
       // a washroom door always wins over clues when you're at it (you must be able to hide when it's chasing you)
       // a washroom door and a clue / the relay can both be in reach: E acts on the one you're looking at
+      // only when you're (roughly) facing its door. Being chased, it's yours if you're at it at all: hiding must never fail on aim
+      const lookH = camera.getWorldDirection(_v2); const lh = Math.hypot(lookH.x, lookH.z) || 1;
       for (const wc of train.washrooms) {
-        if (Math.hypot(p.x - wc.doorPos.x, p.z - wc.doorPos.z) < 0.9) { state.near = 'washroom'; state.nearWc = wc; break; }
+        if (Math.hypot(p.x - wc.doorPos.x, p.z - wc.doorPos.z) >= 0.9) continue;
+        _v3.set(wc.doorFace.x - p.x, 0, wc.doorFace.z - p.z).normalize();
+        const faceDoor = (lookH.x * _v3.x + lookH.z * _v3.z) / lh;
+        if (faceDoor > 0.35 || creature.state === 'hunt') { state.near = 'washroom'; state.nearWc = wc; break; }
       }
       const n = level === 2 ? c2.near(p, camera.getWorldDirection(_v3)) : null;
       if (n) {
         const look = camera.getWorldDirection(_v2), facing = q => { _v3.set(q.x - p.x, 0, q.z - p.z).normalize(); return look.x * _v3.x + look.z * _v3.z; };
-        if (!state.nearWc || facing(n.pos) > facing(state.nearWc.doorFace)) { state.near = 'c2'; state.c2near = n; state.nearWc = null; }
+        if (!state.nearWc || (creature.state !== 'hunt' && facing(n.pos) > facing(state.nearWc.doorFace))) { state.near = 'c2'; state.c2near = n; state.nearWc = null; }   // being chased, the door wins
       }
     }
   }
@@ -1209,10 +1345,10 @@ function tick(dt, t) {
   else if (state.trans) say('');
   else if (state.panelMode) say('');
   else if (state.ease) say(`Easing it open quietly… ${'▮'.repeat(Math.round(state.ease.t / TUNE.c2.easeTime * 8)).padEnd(8, '▯')}  (let go = yank it open)`);
-  else if (state.near === 'c2' && n2.kind === 'search') say(n2.s.opened ? 'E — read it again' : `${n2.s.label} — hold E: ease open quietly · tap E: yank`);
+  else if (state.near === 'c2' && n2.kind === 'search') say(n2.s.opened ? 'E — read it again' : ['table', 'seat'].includes(n2.s.kind) ? `${n2.s.label} — E: pick it up and read` : `${n2.s.label} — hold E: ease open quietly · tap E: yank`);
   else if (state.near === 'c2' && n2.kind === 'diagram') say(state.flash ? 'E — study the railway diagram' : 'Railway diagram — too dark to read · F flashlight');
   else if (state.near === 'c2' && n2.kind === 'notice') say(state.flash ? 'E — read the notice' : 'Notice — too dark to read · F flashlight');
-  else if (state.near === 'c2' && n2.kind === 'relay') say(!(c2.found.log && c2.found.diagram && c2.found.notice) ? `Signal relay — find all 3 clues first (${[c2.found.log, c2.found.diagram, c2.found.notice].filter(Boolean).length}/3)` : c2.lockT > 0 ? `The relay is jammed — ${Math.ceil(c2.lockT)} s` : 'E — use the signal relay');
+  else if (state.near === 'c2' && n2.kind === 'relay') say(!c2.allFound() ? `Signal relay — find all 4 clues first (${c2.foundCount()}/4)` : c2.lockT > 0 ? `The relay is jammed — ${Math.ceil(c2.lockT)} s` : 'E — use the signal relay');
   else if (state.hiding && creature.state === 'force' && creature.wc === state.hiding) say(padMode ? 'HOLD  Ⓐ  —  BRACE THE DOOR!' : 'HOLD  E  —  BRACE THE DOOR!');
   else if (breakingIn()) say(padMode ? 'SHE\'S BREAKING IN — GET READY TO HOLD  Ⓐ' : 'SHE\'S BREAKING IN — GET READY TO HOLD  E');
   else if (state.hiding && state.near === 'panel') say('Q — pull the emergency route override  ·  E to leave');
@@ -1224,7 +1360,7 @@ function tick(dt, t) {
   else if (creature.state === 'stunned') say('IT IS STUNNED — GO!');
   else if (state.stage === 'hunted') say(state.desperate ? 'IT IS FASTER THAN YOU — HIDE!' : 'IT IS HUNTING YOU — sprint, or break its line and hide');
   else if (state.obj) say('Reach the green door.');
-  else if (level === 2) say('Find the log, the diagram and the notice · TAB notebook');
+  else if (level === 2) say("Find the log, Hale's note, the diagram and the notice · TAB notebook");
   else say(controlsHint());
 
   // ---- creature
@@ -1236,6 +1372,9 @@ function tick(dt, t) {
     player: hideP, listener: p, zMin: Z_MIN() + 0.3, zMax: Z_MAX, doors: train.doors, esc: state.esc,
     huntSpeed: state.desperate ? TUNE.speed.sprint * TUNE.desperate.speedMult : 0,
     forceChance, lingerChance: TUNE.washroom.linger, onCatch: () => catchPlayer(), hiding: state.hiding,
+    allFours: !!state.obj,                              // the door is green: she drops onto all fours
+    ceilingChance: level === 1 && state.obj ? 0.5 : 0.2,   // she takes to the ceiling: 1 in 5 chases, 1 in 2 on the run for the green door
+    bayStand: level === 1,                              // carriage 1: sometimes she stands between the seats
     // carriage 2 only: now and then she breaks into a light jog, seen you or not (more often as time runs out)
     jogRate: level === 2 && !state.desperate ? (1 + (1 - Math.max(0, state.c2time) / TUNE.c2.time)) / 90 : 0,
     pan: pos => { tmp.set(pos.x - p.x, 0, pos.z - p.z).normalize(); return tmp.x * Math.cos(state.yaw) - tmp.z * Math.sin(state.yaw); },
@@ -1247,20 +1386,89 @@ function tick(dt, t) {
 
   sfx.setChase(state.stage === 'hunted');
   train.chase = state.stage === 'hunted' && creature.state === 'hunt';   // the lights strobe while she chases you
+  const ambBase = level === 2 ? 0.05 : 0.25;                               // and in the dark moments, the whole carriage goes dark
+  ambient.intensity = !train.chase ? ambBase : train.blackout > 0 ? ambBase * 0.06 : train.chaseOn ? ambBase : ambBase * 0.35;
   sfx.update(dt, { attention: state.att, exhausted: state.exhausted, near: creature.state === 'outside' ? 99 : creatureDist(),
                    door: atMyDoor ? (creature.state === 'force' ? 2 : 1) : 0,
                    panelDist: state.obj || level !== 1 ? 99 : Math.hypot(p.x - panelModel.position.x, p.z - panelModel.position.z) });
 }
 
+/** The jump scares. Each: a short build (or none), the hit (shriek, flash, shaking view), a hard cut to black. */
 function deathSequence(dt) {
   state.deathT += dt;
-  const k = Math.min(1, state.deathT / 0.9);
-  const ease = k * k * (3 - 2 * k);
-  camera.position.y = TUNE.eye - 1.1 * ease;
-  camera.rotation.set(state.pitch + 0.35 * ease, state.yaw, 0.55 * ease, 'YXZ');
-  $('#redfilter').style.opacity = Math.min(0.85, state.deathT * 1.5);
+  const t = state.deathT, kind = state.scare;
+  const fwd = new THREE.Vector3(-Math.sin(state.yaw0), 0, -Math.cos(state.yaw0));
+  let yaw = state.yaw0, pitch = 0, roll = 0;
+  if (kind === 'behind') {
+    yaw = state.yaw0 + Math.PI * smooth(seg(t, 0.12, 0.3));
+    creature.root.visible = t >= 0.2;                     // only there once you've turned
+    if (t >= 0.28) scareHit();
+  } else if (kind === 'loom') {
+    const k = smooth(seg(t, 0, 0.2));
+    camera.position.y = state.eye0.y + (0.4 - state.eye0.y) * k;
+    pitch = 1.0 * k; roll = 0.35 * k;
+    if (t >= 0.16) scareHit();
+  } else if (kind === 'neck') {                          // she hangs from the ceiling ahead of you; her neck stretches down until her face is in yours
+    if (t >= 0.35) {
+      const c = creature, eye = camera.position;
+      if (!state.neckSet) {
+        state.neckSet = true; c.root.visible = true; c.root.rotation.z = Math.PI; c.yaw = Math.atan2(-fwd.x, -fwd.z); c.root.rotation.y = c.yaw;
+        sfx.growl(0.9, 0);
+      }
+      const k = smooth(seg(t, 0.4, 1.05));
+      state.neckS = 1 + 5.5 * k; c.setNeck(state.neckS);                 // the neck pays out, longer and longer...
+      // ...her head comes down from the ceiling to your face; her body stays up there (it rises as the neck grows)
+      const want = eye.clone().addScaledVector(fwd, 0.8 - 0.35 * k);
+      want.y = 2.5 + (eye.y + 0.16 - 2.5) * k;                           // the head bone is above her (upside-down) face
+      const head = c.root.getObjectByName('head');
+      for (let i = 0; head && i < 3; i++) {
+        c.root.updateMatrixWorld(true);
+        c.root.position.add(want.clone().sub(head.getWorldPosition(new THREE.Vector3())));
+      }
+      pitch = 0.5 * (1 - k);                             // your eyes follow her down from the ceiling
+    }
+    if (t >= 1.15) scareHit();
+  } else if (kind === 'dropfront') {                     // she drops off the ceiling in front of you, between you and the door
+    const c = creature, eye = camera.position;
+    if (t >= 0.35 && !state.neckSet) {
+      state.neckSet = true; c.root.visible = true; c.yaw = Math.atan2(-fwd.x, -fwd.z); c.root.rotation.y = c.yaw;
+    }
+    if (t >= 0.35 && t < 0.62) {
+      const k = smooth(seg(t, 0.35, 0.52));
+      c.root.position.set(eye.x + fwd.x * 1.25, 2.62 * (1 - k), eye.z + fwd.z * 1.25);
+      c.root.rotation.z = Math.PI * (1 - k);
+      if (k >= 1 && !state.landed) { state.landed = true; sfx.burst({ freq: 80, gain: 2, dur: 0.3 }); }
+      pitch = 0.45 * (1 - k);
+    }
+    if (t >= 0.62 && !state.scareHit) { c.placeFace(eye, fwd, 0.45); scareHit(); }
+  } else if (kind === 'drop') {
+    const k = smooth(seg(t, 0.32, 0.44));                // she lets go and falls headfirst into your face
+    const dir = state.dropDir.clone().lerp(fwd, k).normalize();
+    if (t >= 0.32 && t < 0.5) { creature.placeFace(camera.position, dir, 0.95 - 0.5 * k, 0.1); creature.root.rotation.z = Math.PI; }
+    pitch = Math.asin(dir.y) * (t < 0.16 ? smooth(seg(t, 0, 0.16)) : 1);
+    if (t >= 0.42) scareHit();
+  } else if (kind === 'twist') {
+    if (t >= 0.5 && !state.scareHit) {                   // the head snaps back and she rushes you
+      creature.scarePose('Scare'); creature.placeFace(camera.position, fwd, 0.45);
+      scareHit();
+    }
+  }
+  const h = state.scareHit ? t - state.scareHit : -1;    // time since the hit
+  const shake = h >= 0 && h < 0.7 ? 0.045 * (1 - h / 0.9) : 0;
+  camera.rotation.set(pitch + (Math.random() - 0.5) * shake, yaw + (Math.random() - 0.5) * shake, roll + (Math.random() - 0.5) * shake * 1.5, 'YXZ');
+  $('#scareFlash').style.opacity = h >= 0 ? Math.max(0, 1 - h / 0.12) : 0;
+  $('#redfilter').style.opacity = h >= 0 && h < 0.7 ? Math.min(0.55, Math.max(0, h - 0.3) * 1.4) : 0;
   creature.update(dt, {});
-  if (state.deathT > 1.4 && !state.over) showGameOver();
+  if (kind === 'neck' && state.neckS) creature.setNeck(state.neckS);    // the animation must not undo the stretch
+  if (h >= 0.7 && !state.scareCut) {                     // hard cut to black
+    state.scareCut = true;
+    const f = $('#fade'); f.style.transition = 'none'; f.style.opacity = 1;
+    creature.root.visible = false;
+  }
+  if (h >= 1.35 && !state.over) {
+    showGameOver();
+    const f = $('#fade'); f.style.opacity = 0; setTimeout(() => { f.style.transition = ''; }, 50);
+  }
 }
 
 // -------------------------------------------------------------------- HUD
@@ -1346,9 +1554,9 @@ function loop() {
   if (state.breach > 0 && train.rearLeaf) train.rearLeaf.updateMatrixWorld();
   tunnel.update(dt);
   redLight.intensity = 5 + Math.sin(t * 2.1) * 0.6;
-  panelGlow.intensity = level !== 1 ? 0 : state.obj ? 0.5 : 0.22 + 0.1 * Math.sin(t * 3);
+  panelGlow.intensity = level !== 1 ? 0 : state.obj ? 0.5 : 0.09 + 0.03 * Math.sin(t * 3);   // only a faint red glow
   // nothing is drawn behind a loading screen (weak devices load faster); the device check draws on its own
-  if (loadingEl.classList.contains('hidden')) renderer.render(cutscene.active ? cutscene.scene : scene, cutscene.active ? cutscene.camera : camera);
+  if (loadingEl.classList.contains('hidden')) renderer.render(activeCs.active ? activeCs.scene : scene, activeCs.active ? activeCs.camera : camera);
   requestAnimationFrame(loop);
 }
 loop();
@@ -1410,6 +1618,7 @@ async function bootChecks() {
   setLoad(1, ['Ready · performance mode', 'Ready · balanced graphics', 'Ready'][quality]);
   bootReady = true;
   loadEl('loadHint').classList.remove('hidden');
+  setTimeout(() => loadKit(), 600);                                   // the cutscene models, long before the lever
   setTimeout(() => c2Promise || loadC2().catch(() => {}), 1500);    // fetch carriage 2 quietly in the background
 }
 function finishBoot() {
@@ -1420,7 +1629,7 @@ function finishBoot() {
 bootChecks();
 
 addEventListener('resize', () => {
-  if (cutscene.camera) { cutscene.camera.aspect = innerWidth / innerHeight; cutscene.camera.updateProjectionMatrix(); }
+  for (const cs of [cutscene, loopScene]) if (cs.camera) { cs.camera.aspect = innerWidth / innerHeight; cs.camera.updateProjectionMatrix(); }
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
@@ -1429,4 +1638,4 @@ addEventListener('resize', () => {
 // testing hook: run the simulation forward without rendering
 const advance = (secs, dt = 1 / 30) => { let t = clock.elapsedTime; for (let i = 0; i < secs / dt; i++) { t += dt; if (!state.over) { tick(dt, t); } else if (state.dying) creature.update(dt, {}); train.update(t, dt, camera.position, creature.pos); } hud(t); };
 
-window.__game = { cutscene, openSearch, keys, c2, buildWorld, pullRelay, nextCarriage, getLevel: () => level, setLevel: n => { level = n; }, resetGame, interact, advance, startTransition, placePanel, panelSpot: () => panelSpot, scene, camera, train, state, assets, renderer, creature, TUNE, catchPlayer, enterWashroom, panel: () => panelModel };
+window.__game = { cutscene, loopScene, loadKit, pullLever, openSearch, keys, c2, buildWorld, pullRelay, nextCarriage, getLevel: () => level, setLevel: n => { level = n; }, resetGame, interact, advance, startTransition, placePanel, panelSpot: () => panelSpot, scene, camera, train, state, assets, renderer, creature, TUNE, catchPlayer, enterWashroom, panel: () => panelModel };

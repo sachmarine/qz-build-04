@@ -196,6 +196,30 @@ export class Sfx {
   doorClose() { this.burst({ freq: 300, gain: 0.6, dur: 0.25 }); this.burst({ freq: 2500, q: 4, type: 'bandpass', gain: 0.3, dur: 0.05, delay: 0.05 }); }
   sting() { this.tone([110, 116.5, 164.8, 233], { gain: 0.16, dur: 3.5, cutoff: 1400, slide: 0.94 }); }
   death() { this.tone([70, 74, 103.8], { gain: 0.3, dur: 4, cutoff: 600, slide: 0.5 }); this.burst({ freq: 900, gain: 1, dur: 0.6 }); }
+  /** The kill: an instant distorted shriek on top of a sub hit and a noise blast. */
+  jumpscare() {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const sh = ctx.createWaveShaper(), curve = new Float32Array(1024);
+    for (let i = 0; i < 1024; i++) { const x = i / 512 - 1; curve[i] = Math.tanh(x * 6); }
+    sh.curve = curve;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.55, t + 0.008);
+    g.gain.setValueAtTime(0.55, t + 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.3);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1900; bp.Q.value = 0.7;
+    sh.connect(bp).connect(g).connect(this.master);
+    for (const [f0, f1] of [[740, 1480], [777, 1620], [1110, 2100], [523, 1046]]) {      // a dissonant, rising shriek
+      const o = ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + 0.9);
+      const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 23 + Math.random() * 9; lg.gain.value = f0 * 0.05;
+      lfo.connect(lg).connect(o.frequency);
+      o.connect(sh); o.start(t); lfo.start(t); o.stop(t + 1.35); lfo.stop(t + 1.35);
+    }
+    this.burst({ freq: 2600, q: 0.6, type: 'bandpass', gain: 1.6, dur: 0.5 });           // blast of noise
+    this.burst({ freq: 70, gain: 2.2, dur: 0.9 });                                          // sub hit
+    this.tone([41, 43.6], { gain: 0.5, dur: 1.6, cutoff: 200, slide: 0.6 });
+  }
+
   win() { this.tone([220, 277, 330, 440], { type: 'sine', gain: 0.12, dur: 5, cutoff: 3000 }); }
   lever() { this.burst({ freq: 200, gain: 0.8, dur: 0.4 }); this.burst({ freq: 3000, q: 8, type: 'bandpass', gain: 0.4, dur: 0.1, delay: 0.12 }); }
 
@@ -360,7 +384,7 @@ export class Sfx {
     const t = this.ctx.currentTime;
     if (this.chasing) this.chaseMusic();
     this.breath.gain.setTargetAtTime(exhausted ? 0.35 * (0.6 + 0.4 * Math.sin(t * 5)) : 0, t, 0.05);
-    this.hum.gain.setTargetAtTime(Math.max(0, 1 - panelDist / 7) * 0.5, t, 0.1);
+    this.hum.gain.setTargetAtTime(0, t, 0.1);                          // the override makes no sound: find it by its glow
     if (t > this.nextClack) {          // rail joints
       this.burst({ freq: 220, gain: 0.25, dur: 0.12 }); this.burst({ freq: 220, gain: 0.2, dur: 0.12, delay: 0.16 });
       this.nextClack = t + 1.25 + Math.random() * 0.1;

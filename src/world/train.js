@@ -160,7 +160,11 @@ export class Train {
   update(t, dt, camPos, threat) {
     if (this.chase) {                                 // one shared fast on/off strobe for the whole train
       if ((this.chaseT = (this.chaseT ?? 0) - dt) <= 0) { this.chaseOn = !this.chaseOn; this.chaseT = this.chaseOn ? 0.05 + Math.random() * 0.09 : 0.04 + Math.random() * 0.07; }
-    } else { this.chaseOn = true; this.chaseT = 0; }
+      // every second or two: a full blackout for a split second. You can't see her. She's still coming.
+      this.blackT = (this.blackT ?? 1) - dt;
+      if (this.blackT <= 0) { this.blackout = 0.22 + Math.random() * 0.25; this.blackT = 1.1 + Math.random() * 1.6 + this.blackout; }
+      if (this.blackout > 0) { this.blackout -= dt; this.chaseOn = false; this.chaseT = Math.max(this.chaseT, 0.02); }
+    } else { this.chaseOn = true; this.chaseT = 0; this.blackout = 0; this.blackT = 0.6; }
     const fl = this.flareT > 0 ? (this.flareT -= dt, Math.max(0, this.flareT) / this.flareMax) : 0;
     for (const L of this.lamps) {
       let lvl = L.mode === 'dead' ? 0 : 1;

@@ -1,7 +1,7 @@
 """
 ASSET: creature  ->  assets/models/creature.glb
 
-THE MOURNER — an original creature for THE LAST TRAIN. (Clips: Idle, Notice, Walk, Run, Rattle, Crawl.)
+THE MOURNER — an original creature for THE LAST TRAIN. (Clips: Idle, Notice, Walk, Run, Rattle, Scare, Loom, Twist.)
 A gaunt, emaciated figure about 2.4 m tall, stooped under the carriage ceiling.
 Its body is oily black, ribs and spine showing, and wet tendrils hang from its
 head, shoulders and hips down to the floor, trailing behind it. Its face is a
@@ -13,9 +13,9 @@ the bones so every part deforms smoothly. Animation clips (exported as glTF
 animations, played with THREE.AnimationMixer):
     Idle    2.4 s loop   breathing, head tilted, sudden neck twitches
     Walk    1.6 s loop   ~1.1 m/s, stooped, arms dangling with lag
-    Run     0.8 s loop   ~3.3 m/s, lurching, both arms reaching forward
+    Run     0.53 s loop  ~3.4 m/s chase sprint: rigid lean, head locked on you, arms trailing
     Rattle  1.0 s loop   hands on a door handle ~0.7 m ahead, shaking it
-    Crawl   0.6 s loop   the chase: drops onto all fours and gallops like an animal
+    Scare   0.4 s loop   the kill: lunges into your face, arms wide, head shaking
 The model faces Blender -Y (Three.js +Z); feet at the origin.
 """
 import math
@@ -139,7 +139,7 @@ def seg_dist(p, a, b):
 
 def build_mesh(arm):
     body = Body()
-    DRESS, SKIN, GLOVE, THREAD, METAL = 0, 1, 2, 3, 4
+    DRESS, SKIN, GLOVE, THREAD, METAL, INK, HAIR, VOID = 0, 1, 2, 3, 4, 5, 6, 7
     rnd = random.Random(7)
     FRONT = 1.5 * math.pi                         # lathe angle that faces -Y (the face)
 
@@ -155,7 +155,7 @@ def build_mesh(arm):
         return out
 
     # --- head: bald porcelain egg, a stitched seam down the front, NO eyes, a mouth pressed shut
-    SXY, SZ = 0.8, 0.84                                             # head size relative to the original sketch
+    SXY, SZ = 0.93, 0.92                                             # head size relative to the original sketch
     hz = lambda z: 2.05 + (z - 2.05) * SZ
     head = [(hz(z), rx * SXY, ry * SXY, cy * SXY) for z, rx, ry, cy in
             [(2.53, .02, .02, .0), (2.50, .07, .075, .0), (2.45, .095, .105, .0), (2.37, .105, .118, .0),
@@ -166,7 +166,8 @@ def build_mesh(arm):
         z = 2.05 + (z - 2.05) / SZ                                       # features placed in the sketch's heights
         g = lambda dd, dz, sd, sz: math.exp(-((dd / sd) ** 2 + (dz / sz) ** 2))
         k = 0.05 * g(d, z - 2.43, 0.09, 0.1) + 0.03 * g(d, z - 2.33, 0.05, 0.08)                  # raised seam ridge
-        k -= 0.06 * (g(d - .38, z - 2.31, .2, .04) + g(d + .38, z - 2.31, .2, .04))                 # smooth, blind hollows
+        k -= 0.34 * g(d - .37, z - 2.312, .15, .04) ** 0.7 + 0.37 * g(d + .39, z - 2.305, .16, .042) ** 0.7   # deep, empty eye sockets, not quite a matching pair
+        k += 0.035 * (g(d - .37, z - 2.37, .2, .018) + g(d + .39, z - 2.365, .2, .018))             # a hard brow ridge over each
         k -= 0.05 * (g(d - .62, z - 2.2, .14, .06) + g(d + .62, z - 2.2, .14, .06))                 # gaunt cheeks
         k += 0.035 * g(d, z - 2.25, 0.06, 0.035)                                                      # a ghost of a nose
         k -= 0.03 * g(d, z - 2.165, 0.22, 0.006)                                                      # mouth pressed shut
@@ -178,7 +179,7 @@ def build_mesh(arm):
     z = top
     while z >= bot - 1e-6:
         t = (top - z) / (top - bot)
-        r = max(0.03, 0.106 * SXY * math.sin(math.pi * min(1.0, t ** 0.88)) ** 0.62)
+        r = max(0.006, 0.106 * SXY * math.sin(math.pi * min(1.0, t ** 0.88)) ** 0.62)
         hrows.append((z, r, r * 1.1, -0.006 * SXY * math.sin(math.pi * t)))
         z -= 0.004
     body.lathe(hrows, ('head', 'neck'), SKIN, seg=64, shape=face)
@@ -187,6 +188,83 @@ def build_mesh(arm):
         ry = next(ry for (zz, rx, ry, cy) in hrows if zz <= z)
         yz = -(ry * (1 + 0.04) + 0.004)
         body.tube([(-0.009, yz + 0.002, z + 0.003), (0, yz, z), (0.009, yz + 0.002, z - 0.003)], [.0018, .002, .0018], ('head',), THREAD, seg=4)
+
+    # ---- surface helper: a point on the face, pushed out (or in) along the head's normal
+    def surf(a, z, push=0.0):
+        row = min(hrows, key=lambda r: abs(r[0] - z))
+        _, rx, ry, cy = row
+        x, y = rx * math.cos(a), cy + ry * math.sin(a)
+        dx, dy, _ = face(a, z, x, y)
+        n = Vector((math.cos(a) * ry, math.sin(a) * rx, 0)).normalized()
+        return Vector((x + dx, y + dy, z)) + n * push, n
+
+    # no eyes at all: each socket is lined with a matte black void that follows the hollow (nothing raised, nothing shiny)
+    for s, dc, zc, rd, rz in ((1, .37, 2.312, .17, .042), (-1, .39, 2.305, .18, .046)):
+        N = 16
+        grid = {}
+        for i in range(N + 1):
+            for j in range(N + 1):
+                u, w = 2 * i / N - 1, 2 * j / N - 1
+                if u * u + w * w > 1.0001:
+                    continue
+                a = FRONT + s * dc + u * rd
+                zz = zc + w * rz
+                q, _ = surf(a, 2.05 + (zz - 2.05) * SZ, 0.003)
+                grid[(i, j)] = body.v(q, ('head',))
+        for i in range(N):
+            for j in range(N):
+                vs = [grid.get(k) for k in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))]
+                if all(vs):
+                    body.face(vs[::-1] if s > 0 else vs, VOID)
+    # ink tears run from the bottom of each empty socket
+    for s in (1, -1):
+        # ink tears running from each pit down the cheek to the jaw, ending in a drip
+        rs = random.Random(40 + s)
+        pts, rad = [], []
+        for i in range(9):
+            t = i / 8
+            a = FRONT + s * (0.36 - 0.06 * t) + rs.uniform(-0.025, 0.025)
+            q, _ = surf(a, hz(2.29) - t * (hz(2.29) - hz(2.1)), 0.0018)
+            pts.append(q); rad.append(0.0032 - 0.0012 * t)
+        body.tube(pts, rad, ('head',), INK, seg=6, squash=2.2)
+        q, n = surf(FRONT + s * 0.3, hz(2.095), 0.004)
+        body.tube([q + Vector((0, 0, .006)), q, q - Vector((0, 0, .008))], [.004, .0065, .001], ('head',), INK, seg=8)
+    # hairline cracks through the porcelain
+    for seed, a0, z0, steps in ((11, 0.25, 2.47, 9), (12, -0.5, 2.42, 7), (13, 0.85, 2.36, 6), (14, -1.1, 2.27, 5)):
+        rs = random.Random(seed); a, z = FRONT + a0, z0
+        pts = []
+        for i in range(steps):
+            q, _ = surf(a, hz(z), 0.0009); pts.append(q)
+            a += rs.uniform(-0.12, 0.12) + 0.05 * (1 if a0 > 0 else -1); z -= rs.uniform(0.015, 0.03)
+        body.tube(pts, [0.0016] * (steps - 1) + [0.0005], ('head',), INK, seg=4)
+    # the mouth: sewn shut with coarse black thread
+    for i in range(8):
+        d = -0.24 + i * (0.48 / 7)
+        a = FRONT + d
+        top, _ = surf(a + 0.02, hz(2.165) + 0.013, 0.0015)
+        mid, _ = surf(a, hz(2.165), 0.003)
+        bot, _ = surf(a - 0.02, hz(2.165) - 0.013, 0.0015)
+        body.tube([top, mid, bot], [.0024, .0028, .0024], ('head',), THREAD, seg=5)
+
+    # long, wet black hair from the back of the skull, hanging past the shoulders
+    for i in range(54):
+        rs = random.Random(900 + i)
+        a = FRONT + math.pi + rs.uniform(-1.75, 1.75)
+        z = hz(rs.uniform(2.27, 2.52))
+        root, n = surf(a, z, -0.012)
+        side = math.cos(a)                          # -1..1: which side of the head
+        ln = rs.uniform(0.55, 0.95)
+        pts = [root]
+        p = root + n * 0.016
+        for k in range(1, 9):
+            t = k / 8
+            if p.z > 2.06:                           # hug the skull on the way down
+                p = Vector((p.x * 1.0 + side * 0.006, p.y + 0.012, p.z - ln / 8))
+            else:                                    # then hang over the shoulders and back
+                p = Vector((p.x + side * 0.012 + rs.uniform(-.01, .01), max(p.y, 0.07) + rs.uniform(0, .012), p.z - ln / 8))
+            pts.append(p.copy())
+        rad = [0.0075 - 0.0055 * (k / 8) for k in range(9)]
+        body.tube(pts, rad, ('head', 'neck', 'chest', 'spine'), HAIR, seg=5)
 
     # --- long neck and a high collar
     body.tube([(0, 0, 1.95), (0, -.005, 2.06)], [.035, .032], ('neck', 'head'), SKIN, seg=12)
@@ -197,12 +275,29 @@ def build_mesh(arm):
     body.lathe(rows(bod, 0.03), ('chest', 'spine', 'hips', 'neck'), DRESS, seg=32,
                shape=lambda a, z, x, y: (0, 0.012 * math.sin(a * 14) * (1 if z < 1.85 else 0), 0))        # seams
 
+    # lace ruffle at the collar
+    body.lathe([(2.075, .052, .05, 0), (2.04, .07, .066, 0), (2.0, .1, .092, 0), (1.975, .12, .108, 0)], ('neck', 'chest'), DRESS, seg=72,
+               shape=lambda a, z, x, y: (x * 0.16 * math.sin(a * 22) * (2.08 - z) * 10, y * 0.16 * math.sin(a * 22) * (2.08 - z) * 10, 0.0))
+    # a cameo brooch at the throat, and jet buttons down the front
+    body.tube([(0, -0.07, 1.985), (0, -0.088, 1.985)], [0.026, 0.024], ('chest', 'neck'), INK, seg=20, squash=1.25)
+    body.tube([(0, -0.084, 1.985), (0, -0.094, 1.985)], [0.019, 0.016], ('chest', 'neck'), SKIN, seg=20, squash=1.25)
+    for i in range(10):
+        z = 1.9 - i * 0.06
+        ry = next(r[2] for r in rows(bod, 0.01) if r[0] <= z)
+        y = -ry - 0.006
+        body.tube([(0, y + 0.006, z), (0, y - 0.004, z)], [0.008, 0.007], ('chest', 'spine', 'hips'), INK, seg=10)
+    # a sash at the waist with long ribbon tails down the back
+    body.lathe([(1.36, .115, .09, 0), (1.33, .122, .096, 0), (1.3, .118, .092, 0)], ('spine', 'hips'), INK, seg=40)
+    for s in (1, -1):
+        body.tube([(s * .03, .1, 1.33), (s * .06, .14, 1.1), (s * .05, .2, .8), (s * .08, .25, .55)], [.022, .026, .028, .03],
+                  ('hips', 'spine'), INK, seg=8, squash=0.15)
+
     # --- skirt: sweeps to the floor, ragged hem, a train dragging behind her
     sk = []
     for i in range(22):
         t = i / 21
-        sk.append((1.24 - t * 1.24, 0.14 + 0.36 * t ** 1.3, 0.11 + 0.3 * t ** 1.3, 0.12 * t ** 2))
-    body.lathe(sk, ('hips', 'spine', 'thigh.L', 'thigh.R', 'shin.L', 'shin.R'), DRESS, seg=56, tatter=0.55, seed=5,
+        sk.append((1.24 - t * 1.24, 0.14 + 0.19 * t ** 1.3, 0.11 + 0.19 * t ** 1.3, 0.07 * t ** 2))   # slim enough to stand between the seats without touching them
+    body.lathe(sk, ('hips',), DRESS, seg=56, tatter=0.55, seed=5,
                shape=lambda a, z, x, y: (x * 0.07 * math.sin(9 * a + 2 * math.sin(3 * a)) * (1.2 - z),
                                          y * 0.07 * math.sin(9 * a + 2 * math.sin(3 * a)) * (1.2 - z),
                                          (-0.06 * rnd.random() if z < 0.15 else 0.0)))
@@ -266,7 +361,10 @@ def build_mesh(arm):
               C.pbr('MournerPorcelain', 'porcelain', tile=0.3),
               C.pbr('MournerGlove', 'tar', tile=0.5, seed=127),
               C.pbr('MournerThread', base=(0.012, 0.01, 0.01), rough=0.7),
-              C.pbr('MournerSteel', base=(0.55, 0.55, 0.56), rough=0.28, metal=1.0)):
+              C.pbr('MournerSteel', base=(0.55, 0.55, 0.56), rough=0.28, metal=1.0),
+              C.pbr('MournerInk', base=(0.004, 0.004, 0.005), rough=0.08),
+              C.pbr('MournerHair', base=(0.012, 0.01, 0.01), rough=0.32),
+              C.pbr('MournerVoid', base=(0.0, 0.0, 0.0), rough=1.0)):
         me.materials.append(m)
     obj = C.link(bpy.data.objects.new('MournerBody', me))
     obj['tags'] = ['creature']
@@ -340,18 +438,76 @@ def clip_walk(f, n=48):
     return r, (0, 0, -0.03 + 0.02 * math.cos(2 * p) - 0.03 * hitch)
 
 
-def clip_run(f, n=24):
+def clip_run(f, n=16):
+    """The chase: gliding far too smoothly, head cocked hard over and locked on you, one arm reaching for you with
+    the claws spread and trembling, the other hanging dead. Wrong, lopsided, and fast. Twitches twice a cycle."""
     p = 2 * math.pi * f / n
-    r = legs(p, 45, 70, lift=8)
-    r.update({'hips': (0, 8 * math.sin(p), 10 * math.sin(p)), 'spine': (34, 0, -6 * math.sin(p)), 'chest': (22, 4 * math.sin(p), 0),
-              'neck': (-12, 0, 8), 'head': (-8 + 8 * math.sin(2 * p), 12 * math.sin(p), 18)})
+    r = legs(p, 14, 52, lift=8)                                 # hidden under the skirt: no bounce shows
+    jerk = 1 if f in (3, 11) else 0
+    trem = 3 if f % 2 else -3
+    r.update({'hips': (0, 2 * math.sin(p), 3 * math.sin(p)),
+              'spine': (24, 0, -3), 'chest': (10, 0, 4),
+              'neck': (-12, 10 + 8 * jerk, 0), 'head': (-8, 26 + 12 * jerk, 8 * jerk * (1 if f == 3 else -1))})
+    # her right arm reaches straight for you
+    r['shoulder.R'] = (0, 10, 4)
+    r['upperarm.R'] = (-86 + trem, 0, 10)
+    r['forearm.R'] = (-6, 0, 0)
+    r['hand.R'] = (-26 + 2 * trem, 0, 0)
+    # her left arm hangs dead, swinging loose and late
+    sw = math.sin(p - 0.9)
+    r['shoulder.L'] = (0, -8, 0)
+    r['upperarm.L'] = (-30 + 12 * sw, -4, 4)
+    r['forearm.L'] = (-4 - 8 * max(0.0, -sw), 0, 0)
+    r['hand.L'] = (8 + 12 * math.sin(p - 1.6), 0, 0)
+    return r, (0, 0, -0.05 + 0.012 * math.cos(2 * p))
+
+
+def clip_scare(f, n=12):
+    """The kill: lunging into your face, arms thrown wide, head shaking violently."""
+    sh = 1 if f % 2 else -1
+    r = {'spine': (24, 0, 0), 'chest': (14, 0, 3 * sh), 'neck': (-6 + 4 * sh, 0, 0), 'head': (-22 + 5 * sh, 6 * sh, 18 + 6 * sh)}
     for side, s in (('L', 1), ('R', -1)):
-        ph = 0 if s > 0 else math.pi
-        r[f'shoulder.{side}'] = (-10, 0, 0)
-        r[f'upperarm.{side}'] = (-72 + 25 * math.sin(p + ph - 0.3), -10 * s, 0)
-        r[f'forearm.{side}'] = (-15 - 12 * math.sin(p + ph), 0, 0)
-        r[f'hand.{side}'] = (-20, 0, 0)
-    return r, (0, 0, -0.07 + 0.05 * math.cos(2 * p))
+        r[f'shoulder.{side}'] = (0, 0, 10 * s)
+        r[f'upperarm.{side}'] = (-100 + 4 * sh, 0, 38 * s)
+        r[f'forearm.{side}'] = (-28, 0, 0)
+        r[f'hand.{side}'] = (-34 + 10 * sh, 0, 0)
+        r[f'thigh.{side}'] = (-16, 0, 0)
+        r[f'shin.{side}'] = (26, 0, 0)
+        r[f'foot.{side}'] = (-10, 0, 0)
+    return r, (0, 0, -0.05)
+
+
+def clip_loom(f, n=12):
+    """Bent double over you on the floor, face pointing down at you, arms reaching down either side."""
+    sh = 1 if f % 2 else -1
+    r = {'spine': (58, 0, 0), 'chest': (30, 0, 3 * sh), 'neck': (14 + 3 * sh, 0, 0), 'head': (26 + 4 * sh, 5 * sh, 16 + 5 * sh)}
+    for side, s in (('L', 1), ('R', -1)):
+        r[f'shoulder.{side}'] = (0, 0, 8 * s)
+        r[f'upperarm.{side}'] = (-72 + 4 * sh, 0, 30 * s)
+        r[f'forearm.{side}'] = (-20, 0, 0)
+        r[f'hand.{side}'] = (-30 + 10 * sh, 0, 0)
+        r[f'thigh.{side}'] = (-20, 0, 0)
+        r[f'shin.{side}'] = (32, 0, 0)
+        r[f'foot.{side}'] = (-12, 0, 0)
+    return r, (0, 0, -0.08)
+
+
+def clip_twist(f, n=30):
+    """Standing still in front of you: the head slowly cracks over sideways, much too far... then snaps back."""
+    k = min(1.0, f / 14)
+    jit = (3 if f % 3 == 0 else -2)
+    roll = 98 * k * k + jit if f < 15 else (-22 + (4 if f % 2 else -4))
+    r = {'spine': (10, 0, 0), 'chest': (6, 0, 0), 'neck': (6, roll * 0.3, 0), 'head': (4, roll * 0.7, 0)}      # Y = ear toward shoulder
+    for side, s in (('L', 1), ('R', -1)):
+        tw = 24 if (f + (4 if s > 0 else 11)) % 9 < 2 else 0
+        r[f'shoulder.{side}'] = (0, 0, (6 if s > 0 else -3))
+        r[f'upperarm.{side}'] = (2, -4 * s, 0)
+        r[f'forearm.{side}'] = (-8, 0, 0)
+        r[f'hand.{side}'] = (-10 + tw, 0, 0)
+        r[f'thigh.{side}'] = (-4, 0, 0)
+        r[f'shin.{side}'] = (8, 0, 0)
+        r[f'foot.{side}'] = (-4, 0, 0)
+    return r, (0, 0, -0.02)
 
 
 def clip_idle(f, n=96):
@@ -427,8 +583,8 @@ def clip_crawl(f, n=18):
     return r, (0, 0, -0.40 + 0.06 * math.cos(2 * p))
 
 
-CLIPS = [('Idle', clip_idle, 96, 2), ('Notice', clip_notice, 24, 1), ('Walk', clip_walk, 48, 1), ('Run', clip_run, 24, 1), ('Rattle', clip_rattle, 30, 1),
-         ('Crawl', clip_crawl, 18, 1)]
+CLIPS = [('Idle', clip_idle, 96, 2), ('Notice', clip_notice, 24, 1), ('Walk', clip_walk, 48, 1), ('Run', clip_run, 16, 1), ('Rattle', clip_rattle, 30, 1),
+         ('Scare', clip_scare, 12, 1), ('Loom', clip_loom, 12, 1), ('Twist', clip_twist, 30, 1), ('Crawl', clip_crawl, 18, 1)]
 
 
 def animate(arm):
@@ -454,7 +610,7 @@ def build():
     arm = make_armature()
     build_mesh(arm)
     animate(arm)
-    return dict(meta={'height': 2.43, 'clips': [c[0] for c in CLIPS], 'walkSpeed': 1.1, 'runSpeed': 3.3, 'crawlSpeed': 3.6})
+    return dict(meta={'height': 2.43, 'clips': [c[0] for c in CLIPS], 'walkSpeed': 1.1, 'runSpeed': 3.4, 'crawlSpeed': 3.6})
 
 
 def preview():

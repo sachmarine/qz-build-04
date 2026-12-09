@@ -1,8 +1,8 @@
 // CARRIAGE 2 — THE SIGNAL CARRIAGE
 // Three emerald cars: 0 Lounge (back, you arrive), 1 Records, 2 Signal room (front).
-// Find the maintenance log (a drawer in any car), read the railway diagram and the warning notice
-// (each on a wall: an end wall or a partition between seats), work out SIGNAL / POINTS / BRAKE, set the relay
-// and pull it (Q). The answer and the clue placement change every run.
+// Four clues. Two on the walls (an end wall or a partition between seats): the railway diagram and the warning
+// notice. Two hidden off the walls (in a drawer, on a booth seat, or on a booth table): the maintenance log and Hale's note. Work out SIGNAL / POINTS / BRAKE, set the
+// relay and pull it (Q). The answer and the clue placement change every run.
 import * as THREE from 'three';
 
 const SYMS = ['◆', '●', '▲'];
@@ -52,6 +52,8 @@ export class Carriage2 {
     const booth = (car, k, side, table) => {
       put('BoothPair', car, k, side);
       col(car, k, side, -0.905, 0.54, -0.64, 0.30); col(car, k, side, -0.905, 0.54, 0.64, 0.30);
+      // something left on one of the booth's seats (which seat, and where along it, changes every game: see reset())
+      this.addSearch('seat', car, k, side, -0.9, 0.64, 0.5, 'Something left on the seat');
       if (table) {
         put('BoothTable', car, k, side); col(car, k, side, -1.05, 0.25, 0, 0.27);   // narrow: you can tuck in beside the table
         if ((car + k) % 2 === 0) { put('Lantern', car, k, side); put('LanternFlame', car, k, side); }
@@ -145,13 +147,43 @@ export class Carriage2 {
     for (const [car, front, x] of [[0, true, 0.9725], [1, false, -0.9725], [1, true, 0.9725], [2, false, -0.9725], [2, true, 0.9725]])   // end walls
       this.boardSpots.push({ car, pos: new THREE.Vector3(x, 1.5, -15 * car + (front ? -6.75 + 0.035 : 6.75 - 0.035)), rot: front ? 0 : Math.PI, nz: front ? 1 : -1, small: false });
     this.paintPosters();
+    this.makePaperProps();
     this.train.colliders.push(...this.extraColliders);
   }
 
   /** x: Blender-side x (mirrored for the right wall); dz: Three.js z offset from the bay centre. */
+  /** Real, visible things for the paper spots: a stack of papers on every booth table, something on every booth seat
+   *  (an envelope, a notebook, a folded page). Every one looks alike, so seeing one gives nothing away. */
+  makePaperProps() {
+    const paper = new THREE.MeshStandardMaterial({ color: 0xd3c8ad, roughness: 0.92 });
+    const paper2 = new THREE.MeshStandardMaterial({ color: 0xc2b48f, roughness: 0.95 });
+    const leather = new THREE.MeshStandardMaterial({ color: 0x2b1d14, roughness: 0.6 });
+    const ink = new THREE.MeshStandardMaterial({ color: 0x3a2e24, roughness: 0.9 });
+    const box = (w, h, d, m) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.castShadow = o.receiveShadow = true; return o; };
+    for (const s of this.searchables) {
+      if (s.kind === 'table') {                                     // a loose stack of yellowed pages on the table top
+        const g = new THREE.Group();
+        for (let i = 0; i < 3; i++) {
+          const sh = box(0.21, 0.003, 0.297, i % 2 ? paper2 : paper);
+          sh.position.set((Math.random() - 0.5) * 0.05, 0.0015 + i * 0.003, (Math.random() - 0.5) * 0.05);
+          sh.rotation.y = (Math.random() - 0.5) * 0.5; g.add(sh);
+        }
+        const line = box(0.12, 0.001, 0.004, ink); line.position.set(0, 0.0105, -0.08); line.rotation.y = g.children[2].rotation.y; g.add(line);
+        g.position.set(s.pos.x > 0 ? 1.02 : -1.02, 0.742, s.pos.z + (Math.random() - 0.5) * 0.12);
+        this.group.add(g); s.prop = g;
+      } else if (s.kind === 'seat') {                               // something left on the seat; reset() moves it each game
+        const g = new THREE.Group();
+        g.add(box(0.16, 0.006, 0.115, paper));                      // an envelope...
+        const nb = box(0.13, 0.022, 0.19, leather); nb.visible = false; g.add(nb);   // ...or a notebook...
+        const fp = box(0.15, 0.008, 0.21, paper2); fp.visible = false; g.add(fp);   // ...or a folded page
+        this.group.add(g); s.prop = g;
+      }
+    }
+  }
+
   addSearch(kind, car, k, side, x, dz, h, label) {
     const z = -15 * car - BAY(k) + dz;
-    this.searchables.push({ kind, label, pos: new THREE.Vector3(side > 0 ? -x : x, h, z), car, opened: false });
+    this.searchables.push({ kind, label, pos: new THREE.Vector3(side > 0 ? -x : x, h, z), car, k, side, opened: false });
   }
 
   /** New puzzle + new clue placement. Call at the start of every attempt. */
@@ -159,26 +191,41 @@ export class Carriage2 {
     const r = n => Math.floor(Math.random() * n);
     const syms = [...SYMS].sort(() => Math.random() - 0.5);          // syms[v-1] is the symbol for value v
     const ans = [1 + r(3), 1 + r(3), 1 + r(3)];
-    const f = r(3);
+    const order = [0, 1, 2].sort(() => Math.random() - 0.5);
+    const [f, g, h] = order;                // f: smudged in the log (the notice), g: torn out of the log (Hale's note), h: readable
     const dir = ans[f] === 1 ? 'lower' : ans[f] === 3 ? 'higher' : (Math.random() < 0.5 ? 'higher' : 'lower');
     const prev = dir === 'higher' ? ans[f] - 1 : ans[f] + 1;
-    this.puzzle = { syms, ans, f, dir, prev };
-    this.found = { log: false, diagram: false, notice: false };
+    this.puzzle = { syms, ans, f, g, h, dir, prev };
+    this.found = { log: false, note: false, diagram: false, notice: false };
     this.levelPos = [2, 2, 2]; this.sel = 0; this.wrong = 0; this.lockT = 0; this.solved = false;
-    // the log hides in any drawer of any car; the diagram and the notice on any two different walls
-    // (end walls or the partitions between seats). The three are never all in the same car.
-    const drawers = this.searchables.filter(s => s.kind === 'drawer');
-    let logAt, spots;
+    // the log and the note: each somewhere off the walls, never in the same spot; the diagram and the notice on two
+    // different walls. All four never in the same car.
+    const KIND_W = { drawer: 0.4, seat: 0.35, table: 0.25 };          // in a drawer, on a seat, or on a booth table
+    for (const s of this.searchables) if (s.kind === 'seat') {          // which seat of the booth, and where along it
+      const along = [-0.62, -0.9, -1.18][r(3)], dz = Math.random() < 0.5 ? 0.64 : -0.64;
+      s.pos.set(s.side > 0 ? -along : along, 0.5, -15 * s.car - BAY(s.k) + dz);
+      if (s.prop) {                                               // the thing on the seat goes with it, and changes what it is
+        const v = r(3); s.prop.children.forEach((c, i) => (c.visible = i === v));
+        s.prop.position.set(s.pos.x, 0.532 + [0.003, 0.011, 0.004][v], s.pos.z - Math.sign(dz) * 0.03);
+        s.prop.rotation.y = (Math.random() - 0.5) * 1.2;
+      }
+    }
+    const pickHidden = avoid => {
+      let x = Math.random() * Object.values(KIND_W).reduce((a, b) => a + b, 0), kind = 'drawer';
+      for (const [k, w] of Object.entries(KIND_W)) if ((x -= w) < 0) { kind = k; break; }
+      const pool = this.searchables.filter(s => s.kind === kind && s !== avoid);
+      const any = pool.length ? pool : this.searchables.filter(s => s.kind === 'drawer' && s !== avoid);
+      return any[r(any.length)];
+    };
+    let logAt, noteAt, spots;
     for (let tries = 0; tries < 60; tries++) {
-      const car = r(3), inCar = drawers.filter(d => d.car === car);   // every car equally likely, then any drawer in it
-      const pool = inCar.length ? inCar : drawers;
-      logAt = pool[r(pool.length)];
+      logAt = pickHidden(null); noteAt = pickHidden(logAt);
       spots = [...this.boardSpots].sort(() => Math.random() - 0.5);
-      if (new Set([logAt.car, spots[0].car, spots[1].car]).size >= 2) break;
+      if (new Set([logAt.car, noteAt.car, spots[0].car, spots[1].car]).size >= 2 && logAt.car !== noteAt.car) break;
     }
     for (const s of this.searchables) {
       s.opened = false;
-      s.content = s === logAt ? 'log' : JUNK[r(JUNK.length)];
+      s.content = s === logAt ? 'log' : s === noteAt ? 'note' : JUNK[r(JUNK.length)];
     }
     for (const o of [this.notice?.board, this.notice?.face, this.boards.diagram, this.boards.diagramFace]) if (o) this.group.remove(o);
     const mk = (name, sp, big) => {
@@ -193,7 +240,7 @@ export class Carriage2 {
     // where each board's face actually is (for "are you looking at it?")
     const centre = o => new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3());
     this.boards.diagramCentre = centre(this.boards.diagram); this.notice.centre = centre(this.notice.board);
-    this.logCar = logAt.car;
+    this.logCar = logAt.car; this.logAt = logAt; this.noteAt = noteAt;
     this.paint(this.notice.face, this.noticeCanvas(), 'notice');
     this.paint(this.boards.diagramFace, this.diagramCanvas(), 'diagram');
     this.setLevers(); this.setLamp(false);
@@ -203,8 +250,20 @@ export class Carriage2 {
   logText() {
     const { syms, ans, f } = this.puzzle;
     return 'MAINTENANCE LOG — SIGNAL RELAY, CAR 3\nSet by C. Hale, night shift.\n\n' +
-      LEVERS.map((n, i) => `${n.padEnd(7)} ${i === f ? '▒▒  (water damage, unreadable)' : syms[ans[i] - 1]}`).join('\n') +
+      LEVERS.map((n, i) => `${n.padEnd(7)} ${i === f ? '▒▒  (water damage, unreadable)' : i === this.puzzle.g ? '— (this line is torn away)' : syms[ans[i] - 1]}`).join('\n') +
       '\n\n"Relay must match these or the points will not throw."';
+  }
+  noteText() {
+    const { ans, g, h } = this.puzzle, d = ans[g] - ans[h];
+    const rel = d === 0 ? 'in the SAME notch as' : `${Math.abs(d) === 1 ? 'one notch' : 'two notches'} ${d > 0 ? 'HIGHER' : 'LOWER'} than`;
+    return `HALE'S NOTE\n(scrawled on the back of a timetable)\n\n"Tore the ${LEVERS[g]} line out of the log by mistake.\nRemember: ${LEVERS[g]} sits ${rel} ${LEVERS[h]}.\nDon't let me forget it again."\n— C. H.`;
+  }
+  /** The four clues: found yet? */
+  allFound() { const f = this.found; return f.log && f.note && f.diagram && f.notice; }
+  foundCount() { return Object.values(this.found).filter(Boolean).length; }
+  missing() {
+    const f = this.found;
+    return [!f.log && 'the maintenance log (a drawer, a seat or a table)', !f.note && "Hale's note (a drawer, a seat or a table)", !f.diagram && 'the railway diagram (on a wall)', !f.notice && 'the warning notice (on a wall)'].filter(Boolean);
   }
   noticeText() {
     const { syms, f, dir, prev } = this.puzzle;
@@ -299,7 +358,6 @@ export class Carriage2 {
   near(p, look) {
     const cands = [];
     for (const s of this.searchables) {
-      if (s.opened && s.content !== 'log') continue;
       const d = Math.hypot(p.x - s.pos.x, p.z - s.pos.z);
       if (d < 1.15) cands.push({ kind: 'search', s, d, pos: s.pos });
     }
