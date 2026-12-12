@@ -2,10 +2,10 @@
   "models": {
     "carriage": {
       "file": "assets/models/carriage.glb",
-      "version": "cab8cb4b71",
-      "builtAt": "2026-12-10 11:31:31",
+      "version": "0b90721c34",
+      "builtAt": "2026-12-11 21:17:48",
       "bytes": 5962500,
-      "buildSeconds": 9.4,
+      "buildSeconds": 13.9,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -38,9 +38,9 @@
     "creature": {
       "file": "assets/models/creature.glb",
       "version": "d12d72c8ea",
-      "builtAt": "2026-12-10 11:32:01",
+      "builtAt": "2026-12-11 21:18:17",
       "bytes": 1736848,
-      "buildSeconds": 3.2,
+      "buildSeconds": 4.2,
       "meta": {
         "height": 2.43,
         "clips": [
@@ -69,10 +69,10 @@
     },
     "carriage2": {
       "file": "assets/models/carriage2.glb",
-      "version": "0cf5df2a48",
-      "builtAt": "2026-12-10 11:31:38",
+      "version": "f0d49bce18",
+      "builtAt": "2026-12-11 21:17:58",
       "bytes": 3500404,
-      "buildSeconds": 6.7,
+      "buildSeconds": 10.0,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -87,10 +87,10 @@
     },
     "c2_furniture": {
       "file": "assets/models/c2_furniture.glb",
-      "version": "0e1d9c5859",
-      "builtAt": "2026-12-10 11:31:16",
+      "version": "5de00a077e",
+      "builtAt": "2026-12-11 21:17:22",
       "bytes": 1666424,
-      "buildSeconds": 6.3,
+      "buildSeconds": 8.4,
       "meta": {
         "kit": "carriage2"
       },
@@ -113,10 +113,10 @@
     },
     "carriage3": {
       "file": "assets/models/carriage3.glb",
-      "version": "04d1cdce68",
-      "builtAt": "2026-12-10 11:59:40",
+      "version": "dbf1aaa644",
+      "builtAt": "2026-12-11 21:18:12",
       "bytes": 4619256,
-      "buildSeconds": 16.2,
+      "buildSeconds": 14.6,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -131,10 +131,10 @@
     },
     "c3_furniture": {
       "file": "assets/models/c3_furniture.glb",
-      "version": "f933609a4b",
-      "builtAt": "2026-12-11 21:17:06",
+      "version": "5604e0dc08",
+      "builtAt": "2026-12-11 21:17:34",
       "bytes": 3607012,
-      "buildSeconds": 12.2,
+      "buildSeconds": 12.1,
       "meta": {
         "kit": "carriage3",
         "pianoKeyY": [
@@ -161,9 +161,9 @@
     "hale": {
       "file": "assets/models/hale.glb",
       "version": "c4cd5ceedc",
-      "builtAt": "2026-12-10 11:50:50",
+      "builtAt": "2026-12-11 21:18:21",
       "bytes": 3597136,
-      "buildSeconds": 3.1,
+      "buildSeconds": 4.2,
       "meta": {
         "clips": [
           "Prone",
@@ -187,9 +187,9 @@
     "fp_hands": {
       "file": "assets/models/fp_hands.glb",
       "version": "ce1d26f4b3",
-      "builtAt": "2026-12-10 11:31:50",
+      "builtAt": "2026-12-11 21:18:17",
       "bytes": 820740,
-      "buildSeconds": 0.3,
+      "buildSeconds": 0.6,
       "meta": {
         "credit": "Human Hands with armature, Blend Swap #92895 (CC0)"
       },
