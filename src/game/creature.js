@@ -24,6 +24,8 @@ import * as THREE from 'three';
 
 const SPEED = { wander: 1.0, jog: 2.6, investigate: 1.4, stalk: 1.8, hunt: 3.35, toDoorSaw: 3.0, toDoor: 1.3, leave: 1.3 };
 
+const _lv = new THREE.Vector3();
+const yawNow = c => c.root.rotation.y;
 export class Creature {
   constructor(scene, sfx) {
     this.scene = scene;
@@ -37,7 +39,7 @@ export class Creature {
     this.state = 'wander';
     this.yaw = 0;
     this.stepAcc = 0;
-    this.squash = 1;
+    this.squash = 1; this.narrow = 1;
   }
 
   setModel(gltf) {
@@ -48,6 +50,9 @@ export class Creature {
       o.castShadow = true; o.frustumCulled = false;
       for (const m of [].concat(o.material)) if (m.name === 'MournerThread') swayStrands(m);   // loose threads drift on their own
     });
+    this.scareMats = [];
+    this.model.traverse(o => { if (o.isMesh) for (const m of [].concat(o.material)) if (/^MournerScare/.test(m.name)) this.scareMats.push(m); });
+    this.scareFace(false);
     this.root.add(this.model);
     this.mixer = new THREE.AnimationMixer(this.model);
     this.actions = {};
@@ -56,10 +61,14 @@ export class Creature {
     this.play(cur || 'Idle');
   }
 
+  /** The face for one jump scare: blood running from her eyes, a grin torn through the stitches. Hidden otherwise. */
+  scareFace(on) { for (const m of this.scareMats || []) { m.visible = on; if (m.name === 'MournerScareBlood') { m.emissive?.set(0xb00000); m.emissiveIntensity = 1.4; m.color?.set(0x8a0000); m.roughness = 0.08; } } }
+
   get pos() { return this.root.position; }
   get forward() { return new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw)); }
 
   reset(z) {
+    this.scareFace?.(false); this.forceAnim = null;
     this.root.position.set(0, 0, z);
     this.ceiling = false; this.ceilK = 0; this.root.rotation.z = 0; this.setNeck(1);
     this.state = 'wander'; this.target = null; this.pause = 1; this.timer = 0; this.wc = null;
@@ -78,12 +87,15 @@ export class Creature {
     this.current = name;
   }
 
-  busy() { return ['outside', 'notice', 'stunned', 'toDoor', 'rattle', 'force', 'linger', 'leave', 'away', 'lunge'].includes(this.state); }
+  busy() { return ['outside', 'notice', 'stunned', 'toDoor', 'rattle', 'force', 'linger', 'leave', 'away', 'lunge', 'toSpot', 'atSpot'].includes(this.state); }
+
+  /** Walk (or jog) the open paths to a spot, then stand there (state 'atSpot'). Used when she checks under the table. */
+  sendTo(spot, jog = false, look = null, sprint = false) { this.state = 'toSpot'; this.spot = spot.clone(); this.spotJog = jog; this.spotSprint = sprint; this.spotLook = look; this.target = null; }
 
   /** Called by the game when the attention stage changes (ignored while busy at a door). */
   setMode(mode, noiseZ) {
     if (this.busy()) return;
-    if (this.state === 'search' && mode === 'wander') return;   // a calm player doesn't cut her search short
+    if (this.state === 'search' && mode !== 'hunt') return;    // once she's searching a spot she finishes it (only a hunt cuts it short)
     if (mode === 'investigate') this.noiseZ = noiseZ;
     if (mode !== this.state) { this.state = mode; this.target = null; this.pause = 0; }
   }
@@ -97,7 +109,8 @@ export class Creature {
                  new THREE.Vector3((Math.random() < 0.5 ? -1 : 1) * 0.95, 0, c + k * 1.9),     // a look into the nearest bay / booth
                  new THREE.Vector3(0, 0, spot.z + (Math.random() < 0.5 ? -1 : 1) * (1.5 + Math.random() * 2))];
     if (Math.random() < 0.4) pts.pop();
-    this.search = { spot: new THREE.Vector3(0, 0, spot.z), jog, phase: 'go', pts, i: 0, wait: 0, t: 0, dur: 10 + Math.random() * 5 };
+    if (this.fixTarget) for (const q of pts) this.fixTarget(q);
+    this.search = { spot: this.fixTarget ? this.fixTarget(new THREE.Vector3(0, 0, spot.z)) : new THREE.Vector3(0, 0, spot.z), jog, phase: 'go', pts, i: 0, wait: 0, t: 0, dur: 10 + Math.random() * 5 };
     this.state = 'search'; this.target = null; this.pause = 0; this.look = 0;
     return true;
   }
@@ -130,7 +143,7 @@ export class Creature {
     this.suspicious = false;
     let kind = r < fc ? 'violent' : Math.random() < 0.5 ? 'polite' : 'scratch';
     if (kind !== 'violent' && kind === this.lastVisit && Math.random() < 0.7) kind = kind === 'polite' ? 'scratch' : 'polite';
-    this.lastVisit = kind;
+    this.lastVisit = kind; this.visitId = (this.visitId || 0) + 1;
     this.after = kind === 'violent' ? 'force' : r < fc + g.lingerChance ? 'linger' : 'leave';
     const R = (a, b) => a + Math.random() * (b - a), ev = [];
     let t = R(0.8, 1.6);                                  // she stands there first: only her feet under the door
@@ -146,7 +159,7 @@ export class Creature {
     } else if (kind === 'scratch') {
       const n = 2 + Math.floor(Math.random() * 3), needleAt = Math.random() < 0.3 ? 1 : -1;
       for (let k = 0; k < n; k++) {
-        const d = R(0.8, 1.7); ev.push([t, 'scratch', d]);
+        const d = R(1.4, 2.4); ev.push([t, 'scratch', d]);
         if (k === needleAt) ev.push([t + 0.2, 'needle']);
         t += d + R(0.3, 1.0);
       }
@@ -163,7 +176,10 @@ export class Creature {
     const wc = this.wc, pan = g.pan ? g.pan(wc.doorPos) : 0;
     if (type === 'knock') { this.sfx.knock?.(arg, pan); this.fx?.knock(wc, arg); }
     else if (type === 'bang') { this.sfx.knock?.(arg, pan); this.fx?.knock(wc, arg); if (Math.random() < 0.5) this.sfx.handle?.(true, pan); }
-    else if (type === 'scratch') this.sfx.scratch?.(arg, pan);
+    else if (type === 'scratch') {                                  // her nails down the door (and the marks they leave: one set per visit)
+      (this.sfx.nails || this.sfx.scratch)?.call(this.sfx, arg, pan);
+      if (this.visitMarked !== this.visitId) { this.visitMarked = this.visitId; this.fx?.scratchMarks(wc); }
+    }
     else if (type === 'needle') this.fx?.pushNeedle(wc);
     else if (type === 'handle') { this.sfx.handle?.(false, pan, arg); this.fx?.turnHandle(wc, arg); }
     else if (type === 'release') this.sfx.handleRelease?.(pan);
@@ -186,12 +202,15 @@ export class Creature {
    *  down when the chase ends. ceilK: 0 on the floor .. 1 upside down on the ceiling. */
   updateCeiling(dt, g) {
     if (this.state !== 'hunt') this.ceiling = false;
-    const k0 = this.ceilK || 0, want = this.ceiling ? 1 : 0;
+    const k0 = this.ceilK || 0, atDoor = (g.doors || []).some(d => Math.abs(d.pos.z - this.root.position.z) < 1.6);
+    // (down off it where something hangs in the way; and never half-way up the wall in a doorway: she goes up or down clear of it)
+    const want = this.ceiling && !g.noCeiling?.(this.root.position.z) && !atDoor ? 1 : 0;   // (and down off it for the doorways: the frame's too low)
+    this.ceilHold = atDoor && k0 > 0.02 && k0 < 0.98;          // half-way up (or down) near a doorway: she finishes that before moving on
     if (!k0 && !want) return;
     const k = this.ceilK = k0 + Math.sign(want - k0) * Math.min(Math.abs(want - k0), dt * 2.6);
     const p = this.root.position;
     const nearDoor = (g.doors || []).some(d => Math.abs(d.pos.z - p.z) < 1.5);
-    this.ceilH = (this.ceilH ?? 2.62) + ((nearDoor ? 2.0 : 2.62) - (this.ceilH ?? 2.62)) * Math.min(1, dt * 6);
+    this.ceilH = (this.ceilH ?? 2.62) + ((nearDoor ? 1.96 : 2.62) - (this.ceilH ?? 2.62)) * Math.min(1, dt * 6);
     const e = k * k * (3 - 2 * k);
     p.y = this.ceilH * e;
     this.root.rotation.z = Math.PI * e;
@@ -252,6 +271,12 @@ export class Creature {
     if (this.dropT > 0) this.dropT -= dt;
     if (this.state !== 'hunt') this.charging = false;
     if (this.state !== 'lunge') this.updateCeiling(dt, g);
+    // you're hiding in a washroom she isn't heading for: walking past, she keeps clear of its wall (no arm or dress through it)
+    const W = g.hidingIn;
+    if (W && W.doorFace && ['wander', 'search', 'investigate', 'stalk'].includes(this.state)) {
+      const P = this.root.position, nx = W.normal.x, z0 = W.room.minZ - 0.9, z1 = W.room.maxZ + 0.9;
+      if (P.z > z0 && P.z < z1 && (P.x - W.doorFace.x) * nx < 0.55) P.x = W.doorFace.x + nx * 0.55;
+    }
     if (this.state === 'lunge' || this.state === 'outside' || !g.player) return;
     const p = this.root.position;
     const P = g.player;
@@ -259,10 +284,26 @@ export class Creature {
     let speed = 0, face = null;
 
     if (this.state !== 'wander') this.jogT = 0;          // a jog only happens while she's wandering
+    if (this.state !== 'notice') this.noticeBehind = undefined;
+    if (this.state !== 'hunt') this.bridgeT = 0;
+    this.fixTarget = g.fixTarget || null;
     switch (this.state) {
       case 'notice':
-        face = P;
-        if ((this.timer -= dt) <= 0) { this.state = 'hunt'; this.target = null; }
+        if (g.bridge && this.noticeBehind === undefined) {     // you're behind her: she doesn't turn round. She bends over backwards.
+          const f = this.forward, dd = Math.max(dist, 1e-3);
+          this.noticeBehind = dd > 2.2 && (f.x * (P.x - p.x) + f.z * (P.z - p.z)) / dd < -0.35;
+          if (this.noticeBehind && this.actions.Bridge) { this.play('Bridge', 0.2); this.sfx.dropCrack(Math.hypot((g.listener || P).x - p.x, (g.listener || P).z - p.z), g.pan(p)); this.timer = Math.max(this.timer, 0.9); }
+        }
+        if (!this.noticeBehind) face = P;
+        if ((this.timer -= dt) <= 0) { this.state = 'hunt'; this.target = null; if (this.noticeBehind) this.bridgeT = 5; }
+        break;
+      case 'toSpot':
+        this.target = this.spot;
+        speed = this.spotSprint ? SPEED.hunt * 1.2 : this.spotJog ? SPEED.jog : SPEED.wander * 1.2;
+        if (Math.hypot(this.spot.x - p.x, this.spot.z - p.z) < 0.12) { this.state = 'atSpot'; this.target = null; }
+        break;
+      case 'atSpot':
+        if (this.spotLook) face = this.spotLook;
         break;
       case 'stunned':
         face = P;
@@ -292,7 +333,7 @@ export class Creature {
         if (!this.target || Math.hypot(this.target.x - p.x, this.target.z - p.z) < (Math.abs(this.target.x) > 0.7 ? 0.08 : 0.3)) {   // into a bay: all the way in
           if (this.target) {
             const inBay = Math.abs(this.target.x) > 0.7;
-            this.target = null; this.pause = inBay ? 4 + Math.random() * 4 : 1 + Math.random() * 3;   // between the seats: she just stands there
+            this.target = null; this.pause = (inBay ? 4 + Math.random() * 4 : 1 + Math.random() * 3) * (g.patrolAny && Math.round(-p.z / 15) !== 1 ? 1.7 : 1);   // (carriage 3: she lingers in the end cars, not just the lounge)   // between the seats: she just stands there
             if (!inBay && Math.random() < 0.35) this.startLook();
           }
           if (Math.abs(p.x) > 0.7) face = { x: 0, z: p.z };    // standing between the seats, facing the aisle
@@ -337,8 +378,13 @@ export class Creature {
       }
       case 'hunt':
         this.target = new THREE.Vector3(Math.abs(P.z - p.z) < 1.6 ? P.x : 0, 0, P.z);
-        speed = (g.huntSpeed || SPEED.hunt * Math.sqrt(g.esc)) * (this.dropT > 0 ? 0.25 : 1);
+        speed = (g.huntSpeed || SPEED.hunt * Math.sqrt(g.esc)) * (this.dropT > 0 && !(this.bridgeT > 0) ? 0.25 : 1);
+        if (this.bridgeT > 0) { this.bridgeT -= dt; speed = Math.min(speed, 2.7); if (dist < 1.6) this.bridgeT = Math.max(this.bridgeT, 0.2); }
         if (dist < 0.85) return g.onCatch();
+        // right beside you, but a seat or a table edge stops her getting closer: she reaches in and takes you
+        // (otherwise she'd stand pressed against it, inside your view, until you moved)
+        if (dist < 1.4 && Math.abs(P.z - p.z) < 1.1) { if ((this.reachT = (this.reachT || 0) + dt) > 0.35) { this.reachT = 0; return g.onCatch(); } }
+        else this.reachT = 0;
         break;
       case 'toDoor':
         this.target = this.wc.standPos.clone();
@@ -391,30 +437,72 @@ export class Creature {
     }
 
     // doorways: it folds itself down to fit through, and slows
-    let nearDoor = false;
-    if (this.state !== 'hunt') for (const d of g.doors) if (Math.abs(d.pos.z - p.z) < 0.9 && Math.abs(p.x) < 0.6) { nearDoor = true; break; }
-    this.squash += ((nearDoor ? 0.8 : 1) - this.squash) * Math.min(1, dt * 6);
-    this.root.scale.set(1, this.squash, 1);
+    let nearDoor = false, ducking = false;
+    for (const d of g.doors) if (Math.abs(d.pos.z - p.z) < 0.6 && Math.abs(p.x) < 0.6) { ducking = true; if (this.state !== 'hunt' && Math.abs(d.pos.z - p.z) < 0.7) nearDoor = true; break; }
+    // she's 2.09 m; the doorways are 1.99 m: she always ducks under (even mid-chase), so her head never goes through the frame
+    this.squash += ((nearDoor ? 0.8 : ducking ? (this.state === 'hunt' ? 0.82 : 0.9) : 1) - this.squash) * Math.min(1, dt * 20);
+    // ...and she narrows herself to the doorway (about 0.76 m clear; her dress and arms are wider than that): in the
+    // frame she's drawn in sideways, so nothing of her ever shows through the door or its frame. Kept centred in it.
+    let dz = 9; for (const d of g.doors || []) dz = Math.min(dz, Math.abs(d.pos.z - p.z));
+    const inFrame = THREE.MathUtils.smoothstep(1 - dz, 1 - 0.75, 1 - 0.45);   // 1 within 0.45 m of the door plane, 0 beyond 0.75 m (clear of the washroom doors beside it)
+    let want = 1;
+    if (inFrame > 0.2 && !(this.ceilK > 0.5) && this.bridgeT <= 0) {   // through a doorway she goes straight: square on to it
+      const along = Math.cos(this.yaw) >= 0 ? 0 : Math.PI;
+      let d = Math.atan2(Math.sin(along - this.yaw), Math.cos(along - this.yaw));
+      this.yaw += d * Math.min(1, dt * 22 * inFrame); this.root.rotation.y = this.yaw;
+    }
+    if (inFrame > 0) {                                  // how wide is she right now (arms swinging, dress)? squeeze to fit 0.34 m a side
+      if (!this.limbs) { this.limbs = []; this.root.traverse(o => { const m = { hand: 0.3, forearm: 0.22, upperarm: 0.22, shoulder: 0.2, foot: 0.12, shin: 0.1 }[(o.name || '').replace(/[LR]$/, '')]; if (o.isBone && m) this.limbs.push([o, m]); }); }
+      const cur = Math.max(0.3, Math.abs(this.root.scale.x) * Math.abs(Math.cos(yawNow(this))) + Math.abs(this.root.scale.z) * Math.abs(Math.sin(yawNow(this))));
+      let wide = 0.5;                                   // her dress, at full width
+      for (const [b, m] of this.limbs) { b.getWorldPosition(_lv); wide = Math.max(wide, Math.abs(_lv.x - p.x) / cur + m); }
+      want = 1 - (1 - Math.min(1, 0.31 / wide)) * inFrame;
+    }
+    this.narrow = want;
+    const yaw = this.root.rotation.y, side = this.narrow;
+    this.root.scale.set(1 - (1 - side) * Math.abs(Math.cos(yaw)), this.squash, 1 - (1 - side) * Math.abs(Math.sin(yaw)));
     if (nearDoor) speed *= 0.7;
+    if (g.speedMul && !g.huntSpeed) speed *= g.speedMul;   // per-carriage boost (not on top of the desperate sprint)
 
+    if (this.ceilHold) speed = 0;
     // movement
     if (speed > 0 && this.target) {
       // she can't walk through the seats: off the aisle, she steps straight back out to it first; to reach a spot
       // off the aisle, she walks the aisle until she's level with it, then turns in
       let tx = this.target.x, tz = this.target.z;
-      const offNow = Math.abs(p.x) > 0.45, offThere = Math.abs(tx) > 0.45;
+      // the aisle: x = 0, except where something stands in the middle of the car (the lounge's dining table, a body):
+      // there she takes the lane beside it
+      const AX = g.aisleX || (() => 0);
+      const ahead = p.z + Math.sign(tz - p.z) * Math.min(1.2, Math.abs(tz - p.z));
+      const axHere = AX(p.z, p.x), axAhead = AX(ahead, p.x);
+      const offNow = Math.min(Math.abs(p.x - axHere), Math.abs(p.x - axAhead)) > 0.45, offThere = Math.abs(tx - AX(tz, tx)) > 0.45;
+      const laneX = axHere !== 0 ? axHere : axAhead;      // into a side lane early; out of it only once she's past what's in the way
       if (Math.abs(tz - p.z) > 0.4 && (offNow || offThere) && !(this.ceilK > 0.5)) {
-        if (offNow) { tx = 0; tz = p.z; }                  // back out into the aisle
-        else { tx = 0; }                                   // along the aisle first
+        if (offNow) { tx = axHere; tz = p.z; }             // back out into the aisle
+        else { tx = laneX; if (laneX !== axHere) tz = ahead; }   // along the aisle first
+      } else if (Math.abs(tz - p.z) > 0.4 && laneX !== 0 && !(this.ceilK > 0.5)) {   // the side lane: get right into it first
+        tx = laneX;
+        if (laneX !== axHere) tz = ahead;
+        else if (Math.abs(p.x - laneX) > 0.06) tz = p.z + Math.sign(tz - p.z) * 0.3;
       }
       if (this.ceilK > 0.5) tx = THREE.MathUtils.clamp(tx, -0.25, 0.25);   // on the ceiling she keeps to the middle, clear of the luggage racks
+      // a doorway between her and where she's going: she lines up on its middle and goes straight through
+      // (steering only: she always keeps moving, never held in place)
+      for (const d of g.doors || []) {
+        const goal = this.target.z, dir = Math.sign(goal - p.z), ahead = (d.pos.z - p.z) * dir;   // (where she's really going, not the lane step)
+        if (dir && ahead > -0.35 && ahead < 1.8 && (goal - d.pos.z) * dir > -0.05 && (AX(p.z, p.x) === 0 || ahead < 0.6)) {   // (not while something's still beside her in the middle)
+          tx = 0;
+          tz = ahead > 0.5 && Math.abs(p.x) > 0.04 ? d.pos.z - dir * 0.45 : d.pos.z + dir * 0.45;   // to the middle in front of it, then through
+          break;
+        }
+      }
       const dx = tx - p.x, dz = tz - p.z;
       const len = Math.hypot(dx, dz);
       const step = Math.min(speed * dt, len);
       if (len > 1e-4) {
         p.x += (dx / len) * step;
         p.z += (dz / len) * step;
-        this.turnTo(Math.atan2(dx, dz), dt, 6);
+        this.turnTo(Math.atan2(dx, dz) + (this.bridgeT > 0 ? Math.PI : 0), dt, 6);   // bent over backwards: her head leads
       }
       this.stepAcc += step;
       const stride = this.state === 'hunt' ? 0.55 : speed > 2.5 ? 1.1 : 0.7;
@@ -436,7 +524,8 @@ export class Creature {
           this.sfx.dropCrack(dd, g.pan(p));            // the recorded crack: only here
           this.dropT = 0.45;
         }
-        if ((g.allFours || this.ceiling) && this.actions.Crawl) this.play('Crawl', speed / 3.6);   // door green, or upside down on the ceiling: on all fours
+        if (this.bridgeT > 0 && this.actions.Bridge) this.play('Bridge', speed / 1.6);
+        else if ((g.allFours || this.ceiling) && this.actions.Crawl) this.play('Crawl', speed / 3.6);   // door green, or upside down on the ceiling: on all fours
         else this.play('Run', speed / 3.4);
       }
       else if (speed > 2.5) this.play('Run', speed / 3.4);
@@ -444,9 +533,11 @@ export class Creature {
     } else {
       if (face) this.turnTo(Math.atan2(face.x - p.x, face.z - p.z), dt, 4);
       if (this.state === 'stunned') this.play('Rattle', 2.6);          // convulsing, arms up against the light
+      else if (this.state === 'notice' && this.noticeBehind) this.play('Bridge', 0.25);   // folding over backwards
       else if (this.state === 'notice' && this.actions.Notice) {                                     // it spots you: head jerks, body shudders
         this.play('Notice');
       }
+      else if (this.state === 'atSpot' && this.forceAnim && this.actions[this.forceAnim]) this.play(this.forceAnim, this.forceRate || 1);   // sitting at the piano, playing
       else this.play(this.state === 'rattle' || this.state === 'force' ? 'Rattle' : 'Idle', this.state === 'force' ? 1.7 : 1);
     }
   }
@@ -461,7 +552,7 @@ export class Creature {
     const you = g.listener ? Math.round(-g.listener.z / 15) : -1;
     if (cars > 1 && you >= 0 && Math.random() < 0.5) {
       // patrol: wanders off to a car you're NOT in, so you get windows to search
-      let car; do car = Math.floor(Math.random() * cars); while (car === you);
+      let car; do car = Math.floor(Math.random() * cars); while (car === you && !g.patrolAny);   // (carriage 3: any car, yours too)
       z = -car * 15 + (Math.random() - 0.5) * 11;
     } else for (let i = 0; i < 10; i++) {
       z = p.z + (Math.random() < 0.5 ? -1 : 1) * (2.5 + Math.random() * 9);
@@ -470,7 +561,13 @@ export class Creature {
     if (cars === 3) {                           // carriage 2: three cars, and the middle one is between the other two
       const her = THREE.MathUtils.clamp(Math.round(-p.z / 15), 0, 2);
       let car;
-      if (you >= 0) {
+      if (g.patrolAny) {                                // carriage 3: she roams every car, yours included. Crossing the lounge to
+        // get anywhere already keeps her in it a lot, so when she moves on she favours the far end car over the middle one
+        if (Math.random() < (her === 1 ? 0.2 : 0.5)) car = her;
+        else if (her === 1) car = Math.random() < 0.5 ? 0 : 2;
+        else car = Math.random() < 0.7 ? 2 - her : 1;
+      }
+      else if (you >= 0) {
         // she mostly keeps to a car you're NOT in: stays where she is, now and then moves on (never through you for no reason)
         const others = [0, 1, 2].filter(c => c !== you);
         if (her !== you && Math.random() < (you === 1 ? 0.9 : 0.72)) car = her;   // you're in the middle car: she rarely crosses it
@@ -488,7 +585,8 @@ export class Creature {
       z = c + k * 1.9;
       x = (Math.random() < 0.5 ? -1 : 1) * (g.bayStand ? 0.95 : 0.5);
     }
-    return new THREE.Vector3(x, 0, z);
+    const v = new THREE.Vector3(x, 0, z);
+    return g.fixTarget ? g.fixTarget(v) : v;
   }
 
   turnTo(yaw, dt, rate) {

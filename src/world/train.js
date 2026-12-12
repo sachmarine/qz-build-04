@@ -60,7 +60,7 @@ export class Train {
         if (n.startsWith('COL_')) {
           o.getWorldPosition(_v); o.getWorldScale(_s);
           this.colliders.push({ minX: _v.x - Math.abs(_s.x), maxX: _v.x + Math.abs(_s.x),
-                                minZ: _v.z - Math.abs(_s.z), maxZ: _v.z + Math.abs(_s.z), name: n, carriage: i });
+                                minZ: _v.z - Math.abs(_s.z), maxZ: _v.z + Math.abs(_s.z), maxY: _v.y + Math.abs(_s.y), name: n, carriage: i });
         } else if (n.startsWith('LAMP_')) {
           const idx = n.split('_')[1];
           const glass = glassByIndex[idx];

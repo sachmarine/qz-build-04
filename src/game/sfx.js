@@ -1,5 +1,9 @@
 // Procedural sound effects (Web Audio). No audio files needed.
 // These are functional placeholders for the real sound design milestone.
+// where each sob sits in assets/sfx/sobs.mp3: [start, length] in seconds
+const SOBS = { short: [[0.0, 0.9], [1.15, 0.8], [2.2, 0.94], [3.39, 1.37], [5.01, 1.38], [6.64, 1.23], [8.12, 1.25]],
+               long: [[9.62, 2.02], [11.89, 1.97], [14.11, 2.45], [16.81, 2.21]] };
+
 export class Sfx {
   constructor() { this.ctx = null; }
 
@@ -41,6 +45,91 @@ export class Sfx {
     // her shriek when she tries to break into the washroom
     fetch('./assets/sfx/screech.mp3').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b))
       .then(buf => { this.screechBuf = buf; }).catch(() => {});
+    // carriage 3's old piano (two real piano notes, re-pitched to the octave that still plays)
+    fetch('./assets/sfx/crunch.mp3').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b))
+      .then(buf => { this.crunchBuf = buf; }).catch(() => {});
+    fetch('./assets/sfx/nails.mp3').then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b))
+      .then(buf => { this.nailsBuf = buf; }).catch(() => {});
+    // her crying (a real recording, pitched a little too low) and a light bulb bursting: waited for by carriage 3's loading
+    const get = f => fetch(f).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b)).catch(() => null);
+    this.recReady = Promise.all([get('./assets/sfx/sobs.mp3').then(b => { this.sobBuf = b; }), get('./assets/sfx/bulb.mp3').then(b => { this.bulbBuf = b; }),
+      get('./assets/sfx/her_scream_far.mp3').then(b => { this.screamFarBuf = b; }), get('./assets/sfx/rip.mp3').then(b => { this.ripBuf = b; }), get('./assets/sfx/her_whine.mp3').then(b => { this.whineBuf = b; }), get('./assets/sfx/her_whine_scream.mp3').then(b => { this.whineScreamBuf = b; }), get('./assets/sfx/her_scream_close.mp3').then(b => { this.screamCloseBuf = b; })]);
+    this.pianoBuf = {};
+    for (const n of ['C5', 'A5']) fetch(`./assets/sfx/piano_${n}.mp3`).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b))
+      .then(buf => { this.pianoBuf[n] = buf; }).catch(() => {});
+  }
+  /** One key of the lounge piano: k = 0 (C5) … 12 (C6). cents: out of tune. */
+  piano(k, gain = 0.7, pan = 0, cents = 0, delay = 0) {
+    if (!this.ctx) return;
+    const hi = k >= 7, buf = this.pianoBuf?.[hi ? 'A5' : 'C5'];
+    const t = this.ctx.currentTime + delay;
+    if (!buf) { this.tone([523.25 * 2 ** (k / 12)], { type: 'triangle', gain: 0.12 * gain, dur: 1.4, cutoff: 3000 }); return; }
+    const s = this.ctx.createBufferSource(); s.buffer = buf;
+    s.playbackRate.value = 2 ** ((k - (hi ? 9 : 0)) / 12 + cents / 1200);
+    const g = this.ctx.createGain(); g.gain.value = gain;
+    const p = this.ctx.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, pan));
+    s.connect(g).connect(p).connect(this.master); s.start(t);
+  }
+  /** Soft noise with a slow swell (cloth, a body shifting): no sharp attack, unlike burst(). */
+  swell({ freq = 700, q = 0.7, type = 'bandpass', gain = 0.12, attack = 0.15, dur = 0.6, delay = 0, pan = 0 }) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + delay;
+    const src = this.ctx.createBufferSource(); src.buffer = this.noise;
+    const f = this.ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const p = this.ctx.createStereoPanner(); p.pan.value = pan;
+    src.connect(f).connect(g).connect(p).connect(this.master);
+    src.start(t, Math.random()); src.stop(t + dur + 0.05);
+  }
+  /** Fabric: a tablecloth brushed aside, a coat dragged across the floor. */
+  cloth(len = 0.6) {
+    this.swell({ freq: 1800, q: 0.5, gain: 0.07, attack: 0.12, dur: len });
+    this.swell({ freq: 500, q: 0.6, gain: 0.05, attack: 0.2, dur: len * 0.9, delay: 0.08 });
+  }
+  /** A folded paper slipped out and opened: a few small dry crinkles. */
+  paper() {
+    for (let i = 0; i < 6; i++) this.swell({ freq: 3500 + Math.random() * 2500, q: 3, gain: 0.04 + Math.random() * 0.03, attack: 0.01, dur: 0.05 + Math.random() * 0.06, delay: i * 0.05 + Math.random() * 0.04 });
+  }
+  /** A wrong note: sour, louder, clanging (it carries). */
+  sourNote(k) {
+    this.piano(k, 1.0, 0, 38); this.piano(Math.min(12, k + 1), 0.8, 0, -30); this.piano(Math.max(0, k - 6), 0.6, 0, 20);
+    this.burst({ freq: 120, gain: 0.7, dur: 0.25 }); this.burst({ freq: 2200, q: 6, type: 'bandpass', gain: 0.25, dur: 0.2 });
+  }
+  /** The music box: two tiny bell notes, over and over, slowing down as the spring runs out. */
+  musicBox(keys) {
+    if (!this.ctx) return;
+    const t0 = this.ctx.currentTime;
+    let t = 0.2;
+    for (let rep = 0; rep < 4; rep++) for (const k of keys) {
+      const f = 1046.5 * 2 ** (k / 12), at = t0 + t;
+      for (const [mul, gn] of [[1, 0.12], [4.2, 0.03]]) {
+        const o = this.ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f * mul;
+        const g = this.ctx.createGain(); g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(gn, at + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.9);
+        o.connect(g).connect(this.master); o.start(at); o.stop(at + 1);
+      }
+      t += 0.42 + rep * 0.12;
+    }
+  }
+  /** The uncoupling lever's hum: level 0..1, pan -1..1 (set every frame while it matters). */
+  leverHum(level, pan = 0) {
+    if (!this.ctx) return;
+    if (!this.lhum) {
+      const ctx = this.ctx;
+      this.lhum = ctx.createGain(); this.lhum.gain.value = 0;
+      this.lhumPan = ctx.createStereoPanner();
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900;
+      this.lhum.connect(lp).connect(this.lhumPan).connect(this.master);
+      const wob = ctx.createGain(); wob.gain.value = 0.6; wob.connect(this.lhum);
+      const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 0.8; lg.gain.value = 0.35; lfo.connect(lg).connect(wob.gain); lfo.start();
+      for (const [f, ty, gn] of [[98, 'sawtooth', 0.12], [98.7, 'sawtooth', 0.1], [196, 'triangle', 0.14], [294, 'sine', 0.05]]) {
+        const o = ctx.createOscillator(); o.type = ty; o.frequency.value = f;
+        const g = ctx.createGain(); g.gain.value = gn; o.connect(g).connect(wob); o.start();
+      }
+    }
+    const t = this.ctx.currentTime;
+    this.lhum.gain.setTargetAtTime(Math.max(0, level), t, 0.08);
+    this.lhumPan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.08);
   }
   /** She drops onto all fours: the recorded crack, loud (louder the closer she is). */
   dropCrack(dist, pan = 0) {
@@ -199,6 +288,13 @@ export class Sfx {
   /** The kill: an instant distorted shriek on top of a sub hit and a noise blast. */
   jumpscare() {
     if (!this.ctx) return;
+    if (this.screamCloseBuf) {                                                            // her real scream, right in your face
+      this.scream(false, 1.6);
+      this.burst({ freq: 2600, q: 0.6, type: 'bandpass', gain: 1.2, dur: 0.35 });
+      this.burst({ freq: 70, gain: 2.2, dur: 0.9 });
+      this.tone([41, 43.6], { gain: 0.5, dur: 1.6, cutoff: 200, slide: 0.6 });
+      return true;
+    }
     const ctx = this.ctx, t = ctx.currentTime;
     const sh = ctx.createWaveShaper(), curve = new Float32Array(1024);
     for (let i = 0; i < 1024; i++) { const x = i / 512 - 1; curve[i] = Math.tanh(x * 6); }
@@ -379,6 +475,216 @@ export class Sfx {
   }
 
   /** Called every frame. */
+  // ---- her notes (carriage 3 washrooms)
+  /** A sheet of paper pushed under the door: the edge catches, a long smooth slide over the tiles, a soft settle. */
+  paperSlide(pan = 0) {
+    if (!this.ctx) return;
+    this.burst({ freq: 4200, q: 9, type: 'bandpass', gain: 0.32, dur: 0.035, pan });                 // the edge catches the door
+    this.burst({ freq: 2600, q: 6, type: 'bandpass', gain: 0.18, dur: 0.05, delay: 0.05, pan });
+    const t = this.ctx.currentTime + 0.22, dur = 1.15;
+    const src = this.ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
+    const f = this.ctx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 1.6;
+    f.frequency.setValueAtTime(1500, t); f.frequency.linearRampToValueAtTime(4600, t + dur);          // rising as it comes towards you
+    const hp = this.ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 900;
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.16, t + 0.25); g.gain.setValueAtTime(0.16, t + dur - 0.05); g.gain.linearRampToValueAtTime(0, t + dur);   // stops dead
+    const pn = this.ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan));
+    src.connect(hp).connect(f).connect(g).connect(pn).connect(this.master); src.start(t, Math.random()); src.stop(t + dur + 0.05);
+    this.swell({ freq: 700, q: 0.8, gain: 0.05, attack: 0.02, dur: 0.18, delay: 0.22 + dur + 0.02, pan });   // it settles flat
+  }
+  /** Her voice, humming (no words): a breathy, wavering tone per note. keys: semitones above C5; lower = an octave down. */
+  humTune(keys, { pan = 0, gap = 0.7, gain = 0.05, octave = -1, delay = 0 } = {}) {
+    if (!this.ctx) return;
+    keys.forEach((k, i) => {
+      const t = this.ctx.currentTime + delay + i * gap, fr = 523.25 * 2 ** (k / 12 + octave);
+      const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(fr * 0.985, t); o.frequency.linearRampToValueAtTime(fr, t + 0.12);
+      const vib = this.ctx.createOscillator(), vg = this.ctx.createGain(); vib.frequency.value = 5.2; vg.gain.value = fr * 0.012; vib.connect(vg).connect(o.frequency);
+      const f1 = this.ctx.createBiquadFilter(); f1.type = 'bandpass'; f1.frequency.value = 420; f1.Q.value = 3;   // a closed-mouth "mm"
+      const lp = this.ctx.createBiquadFilter(); lp.frequency.value = 900;
+      const g = this.ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + 0.1); g.gain.linearRampToValueAtTime(gain * 0.7, t + gap * 0.9); g.gain.linearRampToValueAtTime(0, t + gap * 1.05);
+      const pn = this.ctx.createStereoPanner(); pn.pan.value = pan;
+      o.connect(f1).connect(lp).connect(g).connect(pn).connect(this.master);
+      o.start(t); vib.start(t); o.stop(t + gap * 1.1); vib.stop(t + gap * 1.1);
+    });
+  }
+  /** One voiced breath (a sob or a laugh): a pitched, breathy pulse. */
+  voice(freq, dur, gain = 0.06, pan = 0, delay = 0, glide = 0.85) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + delay;
+    const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(freq * glide, t + dur);
+    const f = this.ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 800; f.Q.value = 2;
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + dur * 0.2); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const pn = this.ctx.createStereoPanner(); pn.pan.value = pan;
+    o.connect(f).connect(g).connect(pn).connect(this.master); o.start(t); o.stop(t + dur + 0.05);
+    this.swell({ freq: 1500, q: 0.7, gain: gain * 0.5, attack: dur * 0.2, dur, delay, pan });         // the breath in it
+  }
+  sob(pan = 0, delay = 0) { for (let i = 0; i < 3; i++) this.voice(300 - i * 15 + Math.random() * 20, 0.28 + Math.random() * 0.15, 0.045, pan, delay + i * 0.42 + Math.random() * 0.1, 0.8); }
+  laugh(pan = 0, delay = 0) { for (let i = 0; i < 5; i++) this.voice(340 + Math.random() * 40, 0.13, 0.05, pan, delay + i * 0.19, 0.92); }
+  /** Everything goes quiet (the train included) for dur seconds, then comes back. */
+  duck(dur = 3) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime, g = this.master.gain;
+    g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0.004, t + 0.25);
+    g.setValueAtTime(0.004, t + dur); g.linearRampToValueAtTime(0.8, t + dur + 0.4);
+  }
+  /** Your heartbeat, heard even when everything else has gone silent (it skips the master volume). */
+  soloBeat(v = 0.8) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    for (const [dt, g0] of [[0, v], [0.16, v * 0.7]]) {
+      const o = this.ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(62, t + dt); o.frequency.exponentialRampToValueAtTime(38, t + dt + 0.16);
+      const g = this.ctx.createGain(); g.gain.setValueAtTime(0, t + dt); g.gain.linearRampToValueAtTime(g0, t + dt + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.22);
+      o.connect(g).connect(this.ctx.destination); o.start(t + dt); o.stop(t + dt + 0.25);
+    }
+  }
+  /** The recorded nails: a random stretch of the recording, as long as the drag, heard THROUGH the door: quieter,
+   *  the brightness taken off, a little of the wood's own ring and the cubicle's echo, like the knocks. */
+  nailsRec(dur, pan) {
+    const ctx = this.ctx, buf = this.nailsBuf, t = ctx.currentTime, len = Math.min(dur, buf.duration - 0.1);
+    const off = Math.random() * Math.max(0, buf.duration - len - 0.1);
+    const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.92 + Math.random() * 0.1;
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 220;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3000; lp.Q.value = 0.6;    // the door takes the air off it
+    const wood = ctx.createBiquadFilter(); wood.type = 'peaking'; wood.frequency.value = 850; wood.Q.value = 1.4; wood.gain.value = 5;   // the panel rings
+    const g = ctx.createGain(), lvl = 0.075;   // about as loud as her knocks
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(lvl, t + 0.12);
+    g.gain.setValueAtTime(lvl, t + len - 0.25); g.gain.linearRampToValueAtTime(0, t + len);
+    const pn = ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan));
+    // a short echo off the tiles (wet, quiet)
+    const dl = ctx.createDelay(0.2); dl.delayTime.value = 0.045; const fb = ctx.createGain(); fb.gain.value = 0.28; const wet = ctx.createGain(); wet.gain.value = 0.22;
+    src.connect(hp).connect(lp).connect(wood).connect(g);
+    g.connect(pn); g.connect(dl); dl.connect(fb).connect(dl); dl.connect(wet).connect(pn);
+    pn.connect(this.master);
+    src.start(t, off); src.stop(t + len + 0.05);
+  }
+  /** Her crying, from the recording: kind 'short' (one sob) or 'long' (a stretch of crying). Never the same slice twice
+   *  running. through: heard through a door (muffled). Returns how long it lasts (0 if the recording isn't loaded). */
+  sobRec(kind = 'short', pan = 0, gain = 1, delay = 0, through = false) {
+    if (!this.ctx || !this.sobBuf) return 0;
+    const list = SOBS[kind] || SOBS.short, last = this.lastSob?.[kind];
+    let i = Math.floor(Math.random() * list.length); if (list.length > 1 && i === last) i = (i + 1) % list.length;
+    (this.lastSob ||= {})[kind] = i;
+    const [off, len] = list[i], ctx = this.ctx, t = ctx.currentTime + delay;
+    const src = ctx.createBufferSource(); src.buffer = this.sobBuf; src.playbackRate.value = 0.97 + Math.random() * 0.06;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = through ? 1500 : 7000;
+    const g = ctx.createGain(); g.gain.value = 0.32 * gain;
+    const pn = ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan));
+    src.connect(lp).connect(g).connect(pn).connect(this.master);
+    src.start(t, off, len);
+    const v = { src, g }; (this.sobVoices ||= new Set()).add(v); src.onended = () => this.sobVoices.delete(v);
+    return len;
+  }
+  /** Her scream (a real recording, pitched down like her sobs). far: echoing down the train, with a deep tail. */
+  scream(far = true, gain = 1, pan = 0, delay = 0) {
+    const buf = far ? this.screamFarBuf : this.screamCloseBuf;
+    if (!this.ctx || !buf) return false;
+    const ctx = this.ctx, s = ctx.createBufferSource(); s.buffer = buf; s.playbackRate.value = 0.97 + Math.random() * 0.05;
+    const g = ctx.createGain(); g.gain.value = (far ? 0.9 : 1.25) * gain; const pn = ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan));
+    s.connect(g).connect(pn).connect(this.master); s.start(ctx.currentTime + delay); return true;
+  }
+  /** Her breathy whine through the door (a real recording, CC0); scream: the one that breaks into a scream at the end. */
+  whine(scream = false, pan = 0, gain = 1, delay = 0) {
+    const buf = scream ? this.whineScreamBuf : this.whineBuf;
+    if (!this.ctx || !buf) return 0;
+    const ctx = this.ctx, s = ctx.createBufferSource(); s.buffer = buf;
+    const g = ctx.createGain(); g.gain.value = gain; const pn = ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan));
+    s.connect(g).connect(pn).connect(this.master); s.start(ctx.currentTime + delay); (this.sobVoices ||= new Set()).add({ src: s, g });
+    return buf.duration;
+  }
+  /** A page torn out (a real recording, CC0). */
+  rip(pan = 0, gain = 1, delay = 0) {
+    if (!this.ctx || !this.ripBuf) return false;
+    const ctx = this.ctx, s = ctx.createBufferSource(); s.buffer = this.ripBuf; s.playbackRate.value = 0.9 + Math.random() * 0.15;
+    const g = ctx.createGain(); g.gain.value = 0.75 * gain; const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 5200;   // (through the door)
+    const pn = ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan));
+    s.connect(lp).connect(g).connect(pn).connect(this.master); s.start(ctx.currentTime + delay); return true;
+  }
+  /** She stops crying, at once (you looked at her). */
+  stopSobs(fade = 0.06) {
+    if (!this.ctx || !this.sobVoices) return;
+    const t = this.ctx.currentTime;
+    for (const v of this.sobVoices) { try { v.g.gain.cancelScheduledValues(t); v.g.gain.setValueAtTime(v.g.gain.value, t); v.g.gain.linearRampToValueAtTime(0, t + fade); v.src.stop(t + fade + 0.02); } catch { /* not started yet */ try { v.src.stop(); } catch { /* fine */ } } }
+    this.sobVoices.clear();
+  }
+  /** A light bulb bursting (the recording). */
+  bulbBurst(pan = 0, gain = 1) {
+    if (!this.ctx) return;
+    if (!this.bulbBuf) { this.glassTap?.(pan); return; }
+    const ctx = this.ctx, s = ctx.createBufferSource(); s.buffer = this.bulbBuf;
+    const g = ctx.createGain(); g.gain.value = 0.55 * gain; const pn = ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan));
+    s.connect(g).connect(pn).connect(this.master); s.start();
+  }
+  /** Fingernails (four of them, slightly apart) dragged slowly down a wooden door: hard keratin skipping over the grain,
+   *  with a thin squeal where they bite, and the dull wood underneath. */
+  nails(dur = 2.6, pan = 0) {
+    if (!this.ctx) return;
+    if (this.nailsBuf) return this.nailsRec(dur, pan);
+    const T = this.ctx.currentTime;
+    const pn = this.ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan)); pn.connect(this.master);
+    for (let n = 0; n < 4; n++) {
+      const t0 = T + n * 0.03 + Math.random() * 0.02;
+      // the scrape: bright, narrow noise; stick-slip chatter (it catches and jumps)
+      const src = this.ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
+      const bp = this.ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 6;
+      bp.frequency.setValueAtTime(3800 + n * 500, t0); bp.frequency.linearRampToValueAtTime(2600 + n * 400, t0 + dur);
+      const g = this.ctx.createGain(); g.gain.setValueAtTime(0, t0);
+      // the squeal: a thin pitched whine that wavers as the nail bends
+      const o = this.ctx.createOscillator(); o.type = 'sawtooth';
+      const f0 = 2100 + n * 330 + Math.random() * 200;
+      o.frequency.setValueAtTime(f0, t0);
+      const og = this.ctx.createGain(); og.gain.setValueAtTime(0, t0);
+      const ohp = this.ctx.createBiquadFilter(); ohp.type = 'bandpass'; ohp.frequency.value = f0 * 1.5; ohp.Q.value = 3;
+      for (let x = 0; x < dur; x += 0.018 + Math.random() * 0.03) {
+        const env = Math.min(1, x / 0.15) * Math.min(1, (dur - x) / 0.3);
+        const caught = Math.random() < 0.22;                              // a catch on the grain: a burst, then a jump
+        g.gain.setValueAtTime(env * (caught ? 0.55 + Math.random() * 0.3 : 0.12 + Math.random() * 0.18), t0 + x);
+        og.gain.setValueAtTime(env * (caught ? 0.0 : 0.012 + Math.random() * 0.02) * (n === 1 || n === 2 ? 1 : 0.5), t0 + x);
+        o.frequency.setValueAtTime(f0 * (0.97 + Math.random() * 0.06) * (1 - 0.12 * x / dur), t0 + x);
+      }
+      g.gain.setValueAtTime(0, t0 + dur); og.gain.setValueAtTime(0, t0 + dur);
+      src.connect(bp).connect(g).connect(pn);
+      o.connect(ohp).connect(og).connect(pn);
+      src.start(t0, Math.random() * 1.5); src.stop(t0 + dur + 0.05); o.start(t0); o.stop(t0 + dur + 0.05);
+    }
+    // the wood under it: a low, dry rub
+    this.swell({ freq: 420, q: 1.2, gain: 0.09, attack: 0.2, dur: dur + 0.1, pan });
+  }
+  /** A fingernail tapping glass. */
+  glassTap(pan = 0, delay = 0) {
+    this.burst({ freq: 5200, q: 14, type: 'bandpass', gain: 0.35, dur: 0.06, delay, pan });
+    this.burst({ freq: 7400, q: 16, type: 'bandpass', gain: 0.15, dur: 0.12, delay: delay + 0.005, pan });
+  }
+  /** Slow, close breathing (in, out). */
+  breathe(pan = 0, delay = 0) {
+    this.swell({ freq: 1100, q: 0.8, gain: 0.05, attack: 0.7, dur: 1.1, delay, pan });
+    this.swell({ freq: 700, q: 0.8, gain: 0.06, attack: 0.3, dur: 1.4, delay: delay + 1.2, pan });
+  }
+  /** Something wet being chewed, far off. With the recording: real crunches (CC0, "7 Eating Crunches" by StarNinjas,
+   *  opengameart.org), random order, uneven pauses, pitched a little down and muffled by distance, over the wet sounds. */
+  chew(dur = 6, pan = 0) {
+    if (this.crunchBuf && this.ctx) {
+      const ctx = this.ctx, T = ctx.currentTime, C = [[0, 1.463], [1.763, 1.103], [3.166, 0.848], [4.313, 0.685], [5.298, 0.789], [6.388, 0.789], [7.477, 0.859]];
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
+      const g = ctx.createGain(); g.gain.value = 0.55; const pn = ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, pan));
+      lp.connect(g).connect(pn).connect(this.master);
+      let last = -1;
+      for (let x = 0.1; x < dur - 0.4;) {
+        let i; do i = Math.floor(Math.random() * C.length); while (i === last); last = i;
+        const [off, len] = C[i], rate = 0.82 + Math.random() * 0.12;
+        const src = ctx.createBufferSource(); src.buffer = this.crunchBuf; src.playbackRate.value = rate;
+        const e = ctx.createGain(); e.gain.value = 0.7 + Math.random() * 0.3;
+        src.connect(e).connect(lp); src.start(T + x, off, len); src.stop(T + x + len / rate + 0.05);
+        x += len / rate * (0.55 + Math.random() * 0.35) + (Math.random() < 0.3 ? 0.5 + Math.random() * 0.6 : 0.05 + Math.random() * 0.2);   // overlapping bites, then a pause
+      }
+      for (let x = 0; x < dur; x += 0.5 + Math.random() * 0.5) this.burst({ freq: 420 + Math.random() * 200, q: 2.5, type: 'bandpass', gain: 0.035, dur: 0.14, delay: x, pan });   // wet, under it
+      return;
+    }
+    for (let x = 0; x < dur; x += 0.32 + Math.random() * 0.2) {
+      this.burst({ freq: 420 + Math.random() * 200, q: 2.5, type: 'bandpass', gain: 0.09, dur: 0.14, delay: x, pan });
+      if (Math.random() < 0.45) this.burst({ freq: 1600 + Math.random() * 900, q: 5, type: 'bandpass', gain: 0.04, dur: 0.06, delay: x + 0.07, pan });
+      if (Math.random() < 0.2) this.burst({ freq: 160, gain: 0.08, dur: 0.1, delay: x + 0.1, pan });
+    }
+  }
   update(dt, { attention = 0, exhausted = 0, panelDist = 99, moving = 0, near = 99, door = 0 }) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;

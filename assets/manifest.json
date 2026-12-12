@@ -2,10 +2,10 @@
   "models": {
     "carriage": {
       "file": "assets/models/carriage.glb",
-      "version": "0a8ef0cdf3",
-      "builtAt": "2026-12-08 21:34:10",
+      "version": "cab8cb4b71",
+      "builtAt": "2026-12-10 11:31:31",
       "bytes": 5962500,
-      "buildSeconds": 10.4,
+      "buildSeconds": 9.4,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -19,10 +19,10 @@
     },
     "override_panel": {
       "file": "assets/models/override_panel.glb",
-      "version": "fae696d172",
-      "builtAt": "2026-12-08 21:34:18",
+      "version": "a263bf943d",
+      "builtAt": "2026-12-10 11:31:53",
       "bytes": 219668,
-      "buildSeconds": 0.8,
+      "buildSeconds": 0.9,
       "meta": {
         "leverPivot": [
           0,
@@ -37,10 +37,10 @@
     },
     "creature": {
       "file": "assets/models/creature.glb",
-      "version": "9c6fbfb0da",
-      "builtAt": "2026-12-08 21:34:26",
-      "bytes": 1581652,
-      "buildSeconds": 2.8,
+      "version": "d12d72c8ea",
+      "builtAt": "2026-12-10 11:32:01",
+      "bytes": 1736848,
+      "buildSeconds": 3.2,
       "meta": {
         "height": 2.43,
         "clips": [
@@ -52,23 +52,27 @@
           "Scare",
           "Loom",
           "Twist",
-          "Crawl"
+          "Crawl",
+          "Bridge",
+          "Sit",
+          "SitTurn"
         ],
         "walkSpeed": 1.1,
         "runSpeed": 3.4,
-        "crawlSpeed": 3.6
+        "crawlSpeed": 3.6,
+        "bridgeSpeed": 1.6
       },
-      "triangles": 28702,
+      "triangles": 30494,
       "meshObjects": 1,
-      "materials": 8,
+      "materials": 11,
       "markers": 0
     },
     "carriage2": {
       "file": "assets/models/carriage2.glb",
-      "version": "93ebfa0d45",
-      "builtAt": "2026-12-08 21:34:15",
+      "version": "0cf5df2a48",
+      "builtAt": "2026-12-10 11:31:38",
       "bytes": 3500404,
-      "buildSeconds": 5.0,
+      "buildSeconds": 6.7,
       "meta": {
         "length": 15.0,
         "innerWidth": 2.9,
@@ -83,10 +87,10 @@
     },
     "c2_furniture": {
       "file": "assets/models/c2_furniture.glb",
-      "version": "6ebac3dc07",
-      "builtAt": "2026-12-08 21:34:00",
+      "version": "0e1d9c5859",
+      "builtAt": "2026-12-10 11:31:16",
       "bytes": 1666424,
-      "buildSeconds": 6.8,
+      "buildSeconds": 6.3,
       "meta": {
         "kit": "carriage2"
       },
@@ -97,14 +101,101 @@
     },
     "switch_kit": {
       "file": "assets/models/switch_kit.glb",
-      "version": "0172edcf3a",
-      "builtAt": "2026-12-08 21:34:20",
+      "version": "96a64ab44e",
+      "builtAt": "2026-12-10 11:31:55",
       "bytes": 984396,
-      "buildSeconds": 1.8,
+      "buildSeconds": 2.0,
       "meta": {},
       "triangles": 13364,
       "meshObjects": 16,
       "materials": 25,
+      "markers": 0
+    },
+    "carriage3": {
+      "file": "assets/models/carriage3.glb",
+      "version": "04d1cdce68",
+      "builtAt": "2026-12-10 11:59:40",
+      "bytes": 4619256,
+      "buildSeconds": 16.2,
+      "meta": {
+        "length": 15.0,
+        "innerWidth": 2.9,
+        "ceiling": 2.72,
+        "eyeHeight": 1.6,
+        "theme": "lavender"
+      },
+      "triangles": 96590,
+      "meshObjects": 15,
+      "materials": 32,
+      "markers": 52
+    },
+    "c3_furniture": {
+      "file": "assets/models/c3_furniture.glb",
+      "version": "f933609a4b",
+      "builtAt": "2026-12-11 21:17:06",
+      "bytes": 3607012,
+      "buildSeconds": 12.2,
+      "meta": {
+        "kit": "carriage3",
+        "pianoKeyY": [
+          0.1058,
+          0.1175,
+          0.1292,
+          0.141,
+          0.1528,
+          0.1763,
+          0.188,
+          0.1997,
+          0.2115,
+          0.2233,
+          0.235,
+          0.2468,
+          0.2702
+        ]
+      },
+      "triangles": 53188,
+      "meshObjects": 43,
+      "materials": 65,
+      "markers": 0
+    },
+    "hale": {
+      "file": "assets/models/hale.glb",
+      "version": "c4cd5ceedc",
+      "builtAt": "2026-12-10 11:50:50",
+      "bytes": 3597136,
+      "buildSeconds": 3.1,
+      "meta": {
+        "clips": [
+          "Prone",
+          "Supine",
+          "Sit",
+          "Piano"
+        ],
+        "hipsHeight": 0.912,
+        "credit": "Secret Agent by Jonas Dichelle (Blend Swap #19271), CC-BY",
+        "pocket": [
+          0.095,
+          1.411,
+          -0.11
+        ]
+      },
+      "triangles": 66899,
+      "meshObjects": 5,
+      "materials": 9,
+      "markers": 0
+    },
+    "fp_hands": {
+      "file": "assets/models/fp_hands.glb",
+      "version": "ce1d26f4b3",
+      "builtAt": "2026-12-10 11:31:50",
+      "bytes": 820740,
+      "buildSeconds": 0.3,
+      "meta": {
+        "credit": "Human Hands with armature, Blend Swap #92895 (CC0)"
+      },
+      "triangles": 17432,
+      "meshObjects": 2,
+      "materials": 2,
       "markers": 0
     }
   }

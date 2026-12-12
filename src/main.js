@@ -10,11 +10,17 @@ import { Train } from './world/train.js';
 import { Tunnel } from './world/tunnel.js';
 import { Creature } from './game/creature.js';
 import { Sfx } from './game/sfx.js';
+import { HerNotes } from './game/notes.js';
 import { Carriage2 } from './world/carriage2.js';
 import { Pad, BUTTON_KEYS, padText } from './game/pad.js';
 import { Music } from './game/music.js';
 import { DoorFx } from './game/doorfx.js';
 import { SwitchCutscene, SWITCH_CUTSCENE_LENGTH } from './game/cutscene.js';
+import { Carriage3, MEL, KEYS, BLACK } from './world/carriage3.js';
+import { FlipScene, SongScene, LeverReveal, DecoupleScene, LiftScene } from './game/c3scenes.js';
+import { HaleBody } from './game/hale.js';
+import { Haunt } from './game/haunt.js';
+import { Alfred } from './game/alfred.js';
 
 const params = new URLSearchParams(location.search);
 const LOW = params.get('q') === 'low';            // ?q=low : no shadows, lower resolution
@@ -31,8 +37,10 @@ const TUNE = {
   hideLimit: 45,
   // playable: how many carriages are actually playable for now. Past that, the run stops on the
   // 'CARRIAGE n/7' screen. Raise it to switch the later carriages on (they're already built).
-  run: { carriages: 7, playable: 2, breach: 15, escPerLevel: 0.12 },
-  c1: { time: 900 },                                                  // carriage 1: 15 minutes, then it knows where you are
+  run: { carriages: 7, playable: 3, breach: 15, escPerLevel: 0.12 },
+  c1: { time: 900 },
+  // carriage 3: 20 minutes for the tune, then 7 for the lever. Each pair of notes brings her; a wrong note brings her faster.
+  c3: { time: 1200, leverTime: 420, lock: 16, noteNoise: 5, pairAtt: 34, wrongAtt: 55, tableRate: 0.01 },                                                  // carriage 1: 15 minutes, then it knows where you are
   c2: { time: 900, searchNoise: 16, quietNoise: 2, easeTime: 1.4, wrongNoise: 45, lock: 20, aggroStep: 0.03, aggroMax: 0.3,
         // carriage 2: the Mourner sees MOVEMENT. How far away it can spot you (m):
         sight: { still: 10, crouchStill: 4, crouchWalk: 8, walk: 12, sprint: 22, flash: 5, booth: 0.5, boothLit: 3, path: 8, pathStand: 14, pathCos: 0.9 } },               // carriages per run, seconds before it breaks in
@@ -98,10 +106,48 @@ function renderCost() {
   }
   return t.sort((x, y) => x - y)[1];
 }
-/** Build every shader the scene needs now, so the first seconds of play don't stutter (never longer than maxMs). */
-async function warmUp(maxMs) {
-  try { await Promise.race([renderer.compileAsync ? renderer.compileAsync(scene, camera) : (renderer.compile(scene, camera), null), wait(maxMs)]); }
-  catch { /* not fatal */ }
+/** Get a scene fully onto the graphics card behind the loading screen, however long that takes: every shader built,
+ *  and every texture and model uploaded by drawing all of it once, hidden things and things out of view included.
+ *  (Building shaders alone isn't enough: a texture or model the camera hasn't seen yet uploads the first time it's
+ *  drawn, and on a cold start that's a visible stutter, e.g. the first close-up of Hale or her in a cutscene.) */
+async function warmScene(sc, cam) {
+  const shown = [], culled = [];
+  sc.traverse(o => {
+    if (o.isLight || o === sc) return;                    // (lights stay exactly as they are: the light setup is part of every shader)
+    if (!o.visible) { shown.push(o); o.visible = true; }
+    if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; }
+  });
+  try {
+    if (renderer.compileAsync) await renderer.compileAsync(sc, cam); else renderer.compile(sc, cam);
+    sc.traverse(o => {
+      const ms = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+      for (const m of ms) for (const k in m) { const v = m[k]; if (v && v.isTexture) renderer.initTexture(v); }
+    });
+    renderer.render(sc, cam);
+    const gl = renderer.getContext(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, _px);   // wait until the card has really done it
+  } catch (e) { console.warn('warm-up', e); }
+  finally { for (const o of shown) o.visible = false; for (const o of culled) o.frustumCulled = true; }
+  await nextFrame();
+}
+/** Build every shader the game can need now, behind the loading screen, however long it takes (no stutter in play):
+ *  the scene as it is, plus everything that only appears later (her scare face, the gore, her notes, the mirror). */
+async function warmUp() {
+  const extras = new THREE.Group(), add = m => { const o = new THREE.Mesh(new THREE.PlaneGeometry(0.01, 0.01), m); o.position.copy(camera.position).add(new THREE.Vector3(0, -50, 0)); extras.add(o); };
+  try {
+    // carriage 3's cutscene lights live in the world (at zero) only while you're in carriage 3, so its shaders are built for them now
+    for (const l of [songScene.key, decoupleScene.inner]) l.visible = level === 3;
+    if (level === 3) { add(decoupleScene.wm); add(decoupleScene.glassMat); }
+    creature.scareFace?.(true);
+    if (herNotes.paperMat) add(herNotes.paperMat); if (herNotes.scrapMat) add(herNotes.scrapMat);
+    for (const m of Object.values(HaleBody.goreMats())) add(m);
+    add(doorFx.scratchMat()); add(new THREE.MeshPhysicalMaterial({ color: 0x2c0104, roughness: 0.12, clearcoat: 1 }));
+    try { const { Reflector } = await import('../vendor/addons/objects/Reflector.js'); const r = new Reflector(new THREE.PlaneGeometry(0.01, 0.01), { textureWidth: 16, textureHeight: 16 }); r.position.y = -50; extras.add(r); } catch { /* fine */ }
+    scene.add(extras);
+    const wasFlash = flashlight.intensity; flashOn(true); flashlight.shadow.needsUpdate = true;   // (its shadow too)
+    await warmScene(scene, camera);
+    flashlight.intensity = wasFlash; flashlight.shadow.autoUpdate = wasFlash > 0;
+  } catch { /* not fatal */ }
+  finally { scene.remove(extras); creature.scareFace?.(false); }
   await nextFrame();
 }
 
@@ -126,6 +172,10 @@ flashlight.shadow.mapSize.set(1024, 1024);
 flashlight.shadow.bias = -0.0004;
 flashlight.shadow.camera.near = 0.1;
 camera.add(flashlight, flashlight.target);
+// on/off by brightness, never by hiding it: a light appearing or disappearing makes every material rebuild its shader
+// (a stutter the first time you press F). Off, its shadow stops updating, so it costs nothing.
+const FLASH_I = flashlight.intensity;
+function flashOn(on) { flashlight.intensity = on ? FLASH_I : 0; flashlight.shadow.autoUpdate = on; }
 
 // ------------------------------------------------------------------- world
 const sfx = new Sfx();
@@ -144,15 +194,42 @@ function loadC2() {                       // one shared download (fetched in the
   })().catch(e => { c2Promise = null; throw e; });
   return c2Promise;
 }
-/** Swap the train for the given carriage of the run (1: five burgundy cars, 2: three emerald cars). */
+const c3 = new Carriage3({ scene, train });
+let haleBody = null;                      // the rigged Hale (hale.glb), made once
+c3.group.visible = false;
+let c3Assets = null, c3Promise = null, c3Prog = 0;
+function loadC3() {                       // fetched in the background during carriage 2
+  if (c3Assets) return Promise.resolve(c3Assets);
+  if (!c3Promise) c3Promise = (async () => {
+    const shell = await assets.load('carriage3', undefined, f => { c3Prog = 0.7 * f; });
+    const kit = (await assets.load('c3_furniture', undefined, f => { c3Prog = 0.7 + 0.25 * f; })).scene;
+    let hale = null, hands = null;
+    try { hale = await assets.load('hale', undefined, f => { c3Prog = 0.95 + 0.04 * f; }); } catch (e) { console.warn('hale.glb missing: the simple Hale stands in', e); }
+    try { hands = await assets.load('fp_hands'); } catch (e) { console.warn('fp_hands.glb missing', e); }
+    c3Prog = 1; c3Assets = { shell, kit, hale, hands }; return c3Assets;
+  })().catch(e => { c3Promise = null; throw e; });
+  return c3Promise;
+}
+/** Swap the train for the given carriage of the run (1: five burgundy cars, 2: three emerald cars, 3: three lavender cars). */
 async function buildWorld(n) {
+  herMemory.clear();                       // a new carriage: she forgets where you used to hide
   if (n === worldLevel) return;
-  if (n === 1) { train.count = 5; train.build(c1Gltf); c2.group.visible = false; tunnel.setRoute(1); }
-  else {
-    const a = await loadC2(); train.count = 3; train.build(a.shell); c2.group.visible = true; c2.build(a.kit);
+  train.group.position.z = 0;
+  if (haleBody) { haleBody.holder.visible = n === 3; for (const a of haleBody.arms) a.visible = false; }
+  if (n === 1) { train.count = 5; train.build(c1Gltf); c2.group.visible = false; c3.group.visible = false; tunnel.setRoute(1); }
+  else if (n === 3) {
+    const a = await loadC3(); train.count = 3; train.build(a.shell); c2.group.visible = false; c3.group.visible = true; c3.build(a.kit);
+    if (a.hale && !haleBody) { haleBody = new HaleBody(scene, a.hale, a.hands); c3World.hale = haleBody; }
+    c3.body = haleBody; if (haleBody) haleBody.holder.visible = true;
+    // the wall lanterns' frosted glass: a warm, even glow (lit by its own lamp 8 cm away, it would burn out to white)
+    const amber = new THREE.MeshBasicMaterial({ color: 0xc8783a });
+    train.group?.traverse?.(o => { if (o.material?.name === 'LuxLanternGlass') o.material = amber; });
+  } else {
+    const a = await loadC2(); train.count = 3; train.build(a.shell); c2.group.visible = true; c3.group.visible = false; c2.build(a.kit);
     train.group?.traverse?.(o => { if (o.material?.name === 'WallLanternGlass') o.material.emissiveIntensity = 0.4; });   // weak power
   }
   worldLevel = n;
+  alfred.reset(n);
   placeRedDoor();
 }
 const tunnel = new Tunnel(scene);
@@ -184,11 +261,48 @@ let panelModel = null;
 let panelSpot = null;
 const panelGlow = new THREE.PointLight(0xff2010, 0.35, 1.4, 2);   // faint: you have to look for it
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
+// ---- carriage 3: she remembers where she found you. Kept through deaths in the carriage (a new carriage forgets).
+// key -> { n, key, wc?, pos }: a washroom ('wc:<id>'), under the table ('table'), or a seat bay you crouched in ('bay:<z>:<side>')
+const herMemory = new Map();
+function hideKey() {
+  if (state.hiding) return 'wc:' + state.hiding.id;
+  if (state.under || state.tableAnim?.type === 'in') return 'table';
+  const p = camera.position;
+  if (level === 3 && state.sneaking && Math.abs(p.x) > 0.5) return 'bay:' + Math.round(p.z / 1.9) + ':' + Math.sign(p.x);
+  return null;
+}
+function remember(key = hideKey()) {
+  if (level !== 3 || !key) return;
+  const m = herMemory.get(key) || { n: 0, key, wc: state.hiding, pos: key.startsWith('bay') ? new THREE.Vector3(Math.sign(camera.position.x) * 0.95, 0, Math.round(camera.position.z / 1.9) * 1.9) : null };
+  m.n++; herMemory.set(key, m);
+}
+const remembers = key => (key && herMemory.get(key)?.n) || 0;
+
+const herNotes = new HerNotes({
+  camera, scene, sfx, get state() { return state; }, get renderer() { return renderer; },
+  get creature() { return creature; }, get train() { return train; }, get c3() { return c3; },
+  pan: pos => { const v = new THREE.Vector3(pos.x - camera.position.x, 0, pos.z - camera.position.z).normalize(); return v.x * Math.cos(state.yaw) - v.z * Math.sin(state.yaw); },
+  showHer: (text, style) => showHer(text, style),
+  exitDoor: open => setExitDoor(open),
+  flash: () => { const f = $('#scareFlash'); f.style.opacity = 1; setTimeout(() => { f.style.opacity = 0; }, 140); },
+  getHalePos: () => c3.halePos,
+  get handSrc() { return haleBody?.handSrc; },
+  kill: reason => catchPlayer(reason),
+  hunt: () => { state.att = 100; state.lastKnown = camera.position.clone(); state.lastNoiseZ = camera.position.z; creature.notice(0.6); sfx.sting(); },
+  /** She ate part of Hale (random): the part is gone, fresh blood under it. */
+  maimHale: (part) => {
+    if (!haleBody) return null;
+    part = part || ['leg', 'arm', 'hand', 'face'][Math.floor(Math.random() * 4)];
+    const at = haleBody.maim(part); if (at) c3.addGore(at);
+    return part;
+  },
+});
 const panOf = pos => { _v.set(pos.x - camera.position.x, 0, pos.z - camera.position.z).normalize(); return _v.x * Math.cos(state.yaw) - _v.z * Math.sin(state.yaw); };
 scene.add(panelGlow);
 
 const redGlow = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 2.1), new THREE.MeshBasicMaterial({ color: 0xb01212, fog: false }));
 const redLight = new THREE.PointLight(0xff1a10, 6, 9, 1.6);
+let redHidden = false;
 scene.add(redGlow, redLight);
 
 function setExitDoor(open) {
@@ -225,7 +339,10 @@ assets.onChange('override_panel', gltf => {
   placePanel(panelSpot?.name, panelSpot?.carriage);
 });
 assets.onChange('creature', gltf => creature.setModel(gltf));
-startDevClient({ assets });
+startDevClient({ assets, onDev: () => {               // development server only (never on GitHub Pages / stable)
+  if (!['localhost', '127.0.0.1', '[::1]', '::1'].includes(location.hostname)) return;
+  import('./engine/devmenu.js').then(m => m.startDevMenu(devHooks())).catch(e => console.warn('dev menu', e));
+} });
 
 // ------------------------------------------------------------- the panel
 const panelProps = new THREE.Group(); scene.add(panelProps);              // suitcase / loose panel / hatch flap
@@ -317,7 +434,7 @@ const $ = s => document.querySelector(s);
 const pad = new Pad();
 let padMode = false;                                             // playing with a controller: hints show buttons
 const say = t => ($('#hint').textContent = padMode ? padText(t) : t);
-const note = t => { state.msg = t; state.msgT = 2.5; say(t); };   // a message that stays up for a moment
+const note = t => { state.msg = t; state.msgT = t.length > 40 ? 4 : 2.5; say(t); };   // a message that stays up for a moment
 const keys = {};
 const SCHEMES = {
   wasd:   { fwd: 'KeyW', back: 'KeyS', left: 'KeyA', right: 'KeyD', label: 'WASD' },
@@ -332,6 +449,7 @@ const Z_MIN = () => (train.frontDoor()?.pos.z ?? -66) - 0.3;
 const X_LIM = 1.45 - 0.22;
 
 function resetGame() {
+  renderer.domElement.style.filter = '';
   train.chase = false;
   Object.assign(state, {
     playing: state.playing || false, over: false, dying: false, obj: 0, att: 0, stamina: 100, exhausted: false,
@@ -355,11 +473,24 @@ function resetGame() {
   train.setRearDoor(false);
   $('#levelLabel').textContent = `CARRIAGE ${level}/${TUNE.run.carriages}`;
   state.panelMode = false; state.docOpen = false; state.c2time = 0; state.c2flags = {}; state.critical = false; state.shake2 = 0;
-  for (const id of ['#doc', '#notebook', '#relayUI', '#c2timer']) $(id).classList.add('hidden');
+  for (const id of ['#doc', '#notebook', '#relayUI', '#c2timer', '#pianoUI']) $(id).classList.add('hidden');
+  state.under = null; state.pianoMode = false; state.holding = false; state.layT = null; state.pianoKill = false; state.pianoStreak = 0; state.c3time = 0; state.c3lever = 0; state.c3flags = {}; state.underT = 0; state.tableCheck = null; state.tableAnim = null; state.pianoPending = null; state.c3played = []; state.noteDark = 0; state.humBoost = 0; state.haleSobbed = false; state.sobVisit = false; state.sobLeft = 0; state.exitGrace = 0; sfx.stopSobs?.(); state.c3breaks = {}; state.c3wrong = []; state.c3okT = null; herNotes.reset(); doorFx.clearMarks();
+  if (c3.haleAway) haunt.g.haleMoved(false);
+  state.gaze = 0; state.gazeTurned = false; state.gazeHint = false; herHead = null; $('#gazeVig').style.opacity = 0;
+  state.gazeFx = 0; state.chaseFx = 0; state.gazePulse = 0; $('#gazeGrey').style.display = 'none';
+  state.readPages = null; if (state.readFreeze) endReadFreeze(); $('#gazeVig').style.opacity = 0;
+  haunt.reset(); state.memCheck = null; state.memPatrolT = 50 + Math.random() * 30; state.wcCount = {}; state.lastWc = null; state.memForce = false; state.memPrev = '';
+  train.group.position.z = 0; redGlow.visible = true; c3.group.position.z = 0;
+  for (const l of train.pool) l.color.setHex(0xffa860);
+  ambient.color.setHex(0x2a3a4a);
   emergency.intensity = 0;
-  ambient.intensity = level === 2 ? 0.05 : 0.25;          // carriage 2 is darker: the flashlight matters
+  ambient.intensity = level === 2 ? 0.05 : level === 3 ? 0.2 : 0.25;          // carriage 2 is darker: the flashlight matters
   state.graceT = 0; state.ease = null; state.relayCheck = false; state.c1time = TUNE.c1.time; state.scareT = nextScare();
   if (level === 2) { c2.reset(); state.c2time = TUNE.c2.time; tunnel.setRoute(1); }
+  if (level === 3) {
+    c3.reset(train.frontDoor()?.pos.z ?? -36.75); state.c3time = TUNE.c3.time; tunnel.setRoute(2);
+    for (const L of train.lamps) L.dim = 1;
+  }
   if (level > 1) startBreach();
 }
 
@@ -372,10 +503,23 @@ function startBreach() {
   creature.hold(9.2);
   train.setRearDoor(true);
   $('#objective').innerHTML = level === 2
-    ? 'SWITCH THE TRAIN TOWARD DAYLIGHT<div class="small">Find 4 clues · set the signal relay · TAB notebook</div>'
+    ? c2ObjectiveHtml()
+    : level === 3 ? ''
     : 'IT\'S BREAKING THROUGH<div class="small">Find the override · or hide before the door gives way</div>';
+  if (level === 3) c3Objective();                          // (the four things to find, 0/4 to start)
 }
 
+/** Carriage 2's objective at the top: what's still to find, so you don't have to keep opening the instructions. */
+function c2ObjectiveHtml() {
+  const m = c2.missing(), n = 4 - m.length, inside = state.breach <= 0 ? "It's inside · " : '';
+  // kept short: where each clue can be is on the TAB checklist
+  const short = c2.missingShort();
+  const t = !m.length ? 'Set the relay, by the door you came in'
+    : m.length === 1 ? `Find ${m[0]} · TAB: checklist`
+    : `Find: ${short.join(', ')} · TAB: checklist`;
+  return `SWITCH THE TRAIN TOWARD DAYLIGHT · ${n}/4 clues<div class="small">${inside}${t}</div>`;
+}
+function c2Objective() { if (level === 2 && !c2.solved && state.playing) $('#objective').innerHTML = c2ObjectiveHtml(); }
 function updateBreach(dt) {
   state.breach = Math.max(0, state.breach - dt);
   const leaf = train.rearLeaf;
@@ -392,8 +536,9 @@ function updateBreach(dt) {
     sfx.crash();
     creature.breakIn(6.6, camera.position.z);
     state.att = Math.max(state.att, 55);                 // it comes in searching
-    $('#objective').innerHTML = level === 2
-      ? 'SWITCH THE TRAIN TOWARD DAYLIGHT<div class="small">It\'s inside · 4 clues: the log and Hale\'s note (a drawer, a seat or a table) · the diagram and notice (on the walls) · relay by the door you came in</div>'
+    if (level === 3) c3Objective();
+    else $('#objective').innerHTML = level === 2
+      ? c2ObjectiveHtml()
       : 'FIND THE DRIVER\'S OVERRIDE<div class="small">It\'s inside · it glows faintly red · look up, look back, crouch</div>';
   }
 }
@@ -409,11 +554,26 @@ function endOfDemo() {
   setTimeout(() => { b.textContent = `CARRIAGE ${level + 1}/${TUNE.run.carriages}`; b.style.opacity = 1; }, 800);
   setTimeout(() => $('#demoEnd').classList.remove('hidden'), 2600);
 }
-$('#c2go').onclick = () => {
+function briefingGo() {
   $('#c2intro').classList.add('hidden');
   state.paused = false;
   renderer.domElement.requestPointerLock();
-};
+}
+$('#c2go').onclick = briefingGo;
+const C2_BRIEF = $('#c2intro .panel').innerHTML;
+const C3_BRIEF = `<div class="small" style="letter-spacing:4px">CARRIAGE 3/7</div><div class="logo" style="font-size:30px;letter-spacing:6px">THE<br/><span>LOUNGE</span></div>
+<p class="lead">Someone else made it this far. Find out what happened to them.</p>
+<div class="sec"><h3>🎹 THE PIANO</h3><p>Somebody was trying to play a tune on the lounge piano. Find <b>who</b>, and what they wrote down. The tune is <b>10 notes</b>: you will find them in <b>3 places</b>. <b>Every note brings her</b>, faster the more you play in a row: play as many as you dare, listen for her, then <b>hide</b>. If she reaches you at the piano, it's over.</p></div>
+<div class="sec"><h3>🔧 THEN THE LEVER</h3><p>When the tune is finished, a lever somewhere in the carriage starts to <b>hum</b>. No light. <b>Find it by sound</b> and pull it (<b>Q</b>). Then run for the green door at the front.</p></div>
+<div class="sec"><h3>🫣 HIDE</h3><p>Washrooms are safest. You can crawl <b>under the dining table</b> (from either end): she can't see you, but the longer she is in that car, the likelier she looks underneath. Behind the bar and in the booths, she sometimes checks.</p></div>
+<div class="sec"><h3>👁 DON'T LOOK AT HER</h3><p>She can <b>feel you looking</b>. When she's close, keep your eyes off her face. Stare too long and she knows exactly where you are.</p></div>
+<div class="sec"><h3>⏱ 20:00 + 7:00</h3><p>20 minutes for the tune, then 7 to find the lever. If either runs out, she knows where you are.</p></div>
+<div class="sec"><h3>⚠ AFTER THE LEVER</h3><p>She <b>always knows where you are</b> and chases you, whatever you do. Run for the green door at the front.</p></div>
+<p class="ctl">Press <span class="key">I</span> for the full instructions · <span class="key">M</span> for keybinds, any time · <span class="key">TAB</span> Hale's pages<br/>Controller: <b>☰ Menu</b> instructions · <b>D-pad ↓</b> button guide · <b>Ⓐ</b> I&#39;M READY<br/>Read the story again: <span class="key">S</span> · hold <b>Ⓨ</b></p><button id="c2go">I'M READY</button>`;
+function setBriefing(n) {
+  $('#c2intro .panel').innerHTML = n === 3 ? C3_BRIEF : C2_BRIEF;
+  $('#c2go').onclick = briefingGo;
+}
 $('#playAgain').onclick = async () => {
   $('#demoEnd').classList.add('hidden');
   $('#levelBanner').style.opacity = 0;
@@ -430,7 +590,7 @@ function updateC2(dt) {
   if (c2.lockT > 0) c2.lockT = Math.max(0, c2.lockT - dt);
   if (state.shake2 > 0) state.shake2 -= dt;
   if (c2.solved || state.breach > 0) return;
-  state.c2time = Math.max(0, state.c2time - dt);
+  if (!state.devTimerHold) state.c2time = Math.max(0, state.c2time - dt);
   const t = state.c2time, F = state.c2flags;
   if (t <= 360 && !F.a) { F.a = 1; for (const L of train.lamps) if (!L.wc && !L.wall && Math.random() < 0.35) L.mode = 'dead'; }
   if (t <= 180 && !F.b) { F.b = 1; state.esc += 0.15; }
@@ -486,21 +646,23 @@ function nextCarriage() {
     loadEl('loadHint').classList.add('hidden');
     setLoad(0.05, 'Coupling the next carriage…');
     $('#loading').classList.remove('hidden');
-    const prog = setInterval(() => setLoad(0.05 + 0.65 * (level + 1 === 2 ? c2Prog : 1)), 120);
+    const prog = setInterval(() => setLoad(0.05 + 0.65 * (level + 1 === 2 ? c2Prog : level + 1 === 3 ? c3Prog : 1)), 120);
     try { await buildWorld(level + 1); } finally { clearInterval(prog); }
     level++;
     resetGame();
     placePanel();
     setLoad(0.75, 'Getting ready…');
-    await warmUp(1500);                                  // never more than 1.5 s
-    if (level === 2) {                                   // the track-switch cutscene, ready before it's needed
-      cutscene.build();
-      try { await Promise.race([renderer.compileAsync ? renderer.compileAsync(cutscene.scene, cutscene.camera) : null, wait(1200)]); } catch { /* not fatal */ }
-    }
+    setLoad(0.8, 'Preparing the carriage…'); await warmUp();   // as long as it takes: no stutter once you're in
+    setLoad(0.9, 'Preparing the cutscenes…');
+    if (level === 1) { await loadKit().catch(() => {}); loopScene.build(); if (loopScene.scene) await warmScene(loopScene.scene, loopScene.camera); }
+    if (level === 2) { await loadKit().catch(() => {}); cutscene.build(); await warmScene(cutscene.scene, cutscene.camera); }   // the track-switch cutscene
+    if (level === 3) { leverReveal.build(); await warmScene(leverReveal.scene, leverReveal.camera); }                        // the lever reveal
+    if (level >= 2 && sfx.recReady) await sfx.recReady;                                                                         // her crying, the bulb
     setLoad(1);
     await wait(Math.max(0, 900 - (performance.now() - shown)));   // long enough to read, no longer
     $('#loading').classList.add('hidden');
-    if (level === 2) {                                   // briefing: paused until the player is ready
+    if (level === 2 || level === 3) {                    // briefing: paused until the player is ready
+      setBriefing(level);
       state.paused = true; state.over = false;
       $('#c2intro').classList.remove('hidden');
       musicUntil = 0;                                    // the briefing screen keeps it playing
@@ -530,10 +692,11 @@ addEventListener('keydown', e => {
   if ((e.code === 'KeyM' || e.code === 'KeyI') && !e.repeat && state.playing && !state.dying) return toggleGuide(e.code === 'KeyM' ? 'keys' : 'help');
   if (e.code === 'Enter' && !$('#c2intro').classList.contains('hidden') && $('#keys').classList.contains('hidden')) return $('#c2go').click();
   if (state.paused) return;
-  if (e.code === 'Tab') { e.preventDefault(); if (state.playing && level === 2) toggleNotebook(); return; }
+  if (e.code === 'Tab') { e.preventDefault(); if (state.playing && level === 2) toggleNotebook(); else if (state.playing && level === 3) toggleJournal(); return; }
   if (e.repeat) return;
   keys[e.code] = true;
   if (state.panelMode && relayKey(e.code)) return;
+  if (state.pianoMode && pianoKey(e.code)) return;
   if (e.code === 'KeyF') state.flash = !state.flash;
   if (e.code === 'KeyE') interact();
   if (e.code === 'KeyQ') pullLever();
@@ -568,16 +731,25 @@ function interact() {
   if (!state.playing || state.over || state.dying) return;
   if (state.trans) return;
   if (state.docOpen) { closeDoc(); if (state.near !== 'washroom') return; }   // at a washroom door: put it away and hide in one press
+  if (state.pianoMode) return closePiano();
+  if (state.tableAnim) return;
+  if (state.under) return leaveTable();
+  if (state.holding) return holdInteract();
   if (state.panelMode) return closeRelay();
+  if (state.near === 'alfred') return readAlfred();
+  if (state.near === 'herNote') return herNotes.read();          // her page, on the floor by the door
+  if (state.hiding && herNotes.ajar) return herNotes.closeAjar();  // she left it open: shut it again
   if (state.hiding) {
     if (breakingIn()) return;   // E is bracing (or getting ready to), not leaving
     return leaveWashroom();
   }
   if (state.near === 'exit' && state.obj) {
     if (level >= TUNE.run.carriages) win();
+    else if (level === 3) playDecouple();
     else if (level < TUNE.run.playable) nextCarriage();
     else endOfDemo();
   } else if (state.near === 'c2') c2Interact(state.c2near);
+  else if (state.near === 'c3') c3Interact(state.c3near);
   else if (state.near === 'washroom') enterWashroom(state.nearWc);
 }
 
@@ -600,8 +772,8 @@ function c2Interact(n) {
     if (dark) return note('Too dark to read — press F for your flashlight');
     readFound(s);
   } else if (dark) note('Too dark to read — press F for your flashlight');
-  else if (n.kind === 'diagram') { c2.found.diagram = true; showDoc('Railway diagram', c2.diagramText()); }
-  else if (n.kind === 'notice') { c2.found.notice = true; showDoc('Notice', c2.noticeText()); }
+  else if (n.kind === 'diagram') { c2.found.diagram = true; c2Objective(); showDoc('Railway diagram', c2.diagramText()); }
+  else if (n.kind === 'notice') { c2.found.notice = true; c2Objective(); showDoc('Notice', c2.noticeText()); }
   else if (n.kind === 'relay') {
     const f = c2.found;
     if (!c2.allFound()) return note(`The relay won't move without the right settings. Missing: ${c2.missing().join(', ')}.`);
@@ -616,35 +788,134 @@ function openSearch(s, quiet) {
   if (!state.flash) return note('Too dark to read — press F for your flashlight, then E again');
   readFound(s);
 }
+/** Carriage 2: what you're looking at, and how much of this booth / these drawers you've already read (so you don't read the same things twice). */
+function c2SearchSay(s) {
+  const mine = c2.searchables.filter(o => o.group === s.group), done = mine.filter(o => o.read).length;
+  const tally = mine.length > 1 ? ` (${done}/${mine.length} of ${s.groupName} read)` : s.read ? ' (read)' : '';
+  if (s.read) return `E — read it again${tally}`;
+  if (s.opened) return state.flash ? `E — read it${tally}` : `Too dark to read — F for your flashlight${tally}`;
+  return ['table', 'seat'].includes(s.kind) ? `${s.label}${tally} — E: pick it up and read` : `${s.label}${tally} — hold E: ease open quietly · tap E: yank`;
+}
 function readFound(s) {                                  // what was in it: a clue, or just junk
-  if (s.content === 'log') { c2.found.log = true; showDoc('Maintenance log', c2.logText()); }
-  else if (s.content === 'note') { c2.found.note = true; showDoc("Hale's note", c2.noteText()); }
+  s.read = true;
+  if (s.content === 'log') { c2.found.log = true; c2Objective(); showDoc('Maintenance log', c2.logText()); }
+  else if (s.content === 'note') { c2.found.note = true; c2Objective(); showDoc("Hale's note", c2.noteText()); }
   else showDoc(s.content[0], s.content[1]);
 }
 function updateEase(dt) {
-  const e = state.ease;
-  if (state.near !== 'c2' || !state.c2near || state.c2near.s !== e.s) { state.ease = null; return; }
-  if (!keys.KeyE) { state.ease = null; return openSearch(e.s, false); }   // let go early: yanked open
+  const e = state.ease, open = e.c3 ? openC3Drawer : openSearch;
+  const still = e.c3 ? state.near === 'c3' && state.c3near?.s === e.s : state.near === 'c2' && state.c2near?.s === e.s;
+  if (!still) { state.ease = null; return; }
+  if (!keys.KeyE) { state.ease = null; return open(e.s, false); }   // let go early: yanked open
   e.t += dt;
-  if (e.t >= TUNE.c2.easeTime) { state.ease = null; openSearch(e.s, true); }
+  if (e.t >= TUNE.c2.easeTime) { state.ease = null; open(e.s, true); }
+}
+/** Carriage 3's writing-desk drawers: eased open (near silent) or yanked (loud: she hears it and comes to look). */
+function openC3Drawer(s, quiet) {
+  s.opened = true;
+  if (quiet) { sfx.click(); c3Noise(1); }
+  else {
+    sfx.drawer(); c3Noise(16);
+    if (creature.state !== 'outside' && creature.state !== 'hunt' && creatureDist() < 22) {
+      const spot = camera.position.clone().setY(0);
+      if (!creature.searchAt(spot, false)) { state.lastNoiseZ = spot.z; state.lastKnown = spot; state.perceiveT = 0; }
+      state.att = Math.max(state.att, 45);
+      note('You yanked it. She heard that.');
+    }
+  }
+  readC3Drawer(s);
+}
+function readC3Drawer(s) {
+  const f = c3.found;
+  if (!state.flash) return note('Too dark to read — press F for your flashlight');   // (like carriage 2: the drawer's open, but you need light)
+  s.read = true;
+  if (s.content === 'songbook') { if (!f.book) { f.book = true; c3Objective(); } return showHand('The songbook (in the drawer)', c3.songbookText()); }
+  return showDoc(s.content[0], s.content[1]);
 }
 function showDoc(title, text) {
-  state.docOpen = true;
+  state.docOpen = true; $('#doc').classList.remove('hand');
   $('#doc').innerHTML = `<h3>${title}</h3><pre></pre><div class="small">E — put it away · TAB — notebook</div>`;
   $('#doc pre').textContent = text;
   $('#doc').classList.remove('hidden');
 }
-function closeDoc() { state.docOpen = false; $('#doc').classList.add('hidden'); }
+// ---- Hale's suitcase and the note in his pocket: the first time you read a page, time stops (so the story gets read, not skimmed).
+// Only for pages you haven't read yet, and never when she's hunting you, has just noticed you, or is close: then the
+// clock keeps running, as for everything else. Re-reading (in the case or in the TAB journal) runs in real time.
+// Time stopped for you, not for her: now and then, when you close the case, something in the lounge has moved.
+function readFreeze(pages, what = 'CASE') {
+  const seen = state.readPages || (state.readPages = new Set());
+  const fresh = pages.filter(([h]) => !seen.has(h));
+  for (const [h] of pages) seen.add(h);
+  const tag = $('#doc').querySelector('.freeze');
+  if (!fresh.length) return;
+  const danger = state.desperate || ['hunt', 'notice', 'lunge', 'stunned'].includes(creature.state) ||
+    (creature.root.visible && creature.state !== 'outside' && creatureDist() < 6);
+  const el = document.createElement('div'); el.className = 'freeze' + (danger ? ' live' : '');
+  el.innerHTML = danger ? 'SHE IS TOO CLOSE · TIME WILL NOT STOP FOR YOU NOW' : `TIME HAS STOPPED · READ IT ALL, CAREFULLY · IT STARTS AGAIN WHEN YOU ${what === 'NOTE' ? 'PUT THE NOTE AWAY' : 'CLOSE THE CASE'}`;
+  if (tag) tag.remove();
+  $('#doc').prepend(el);
+  if (danger) return;
+  state.readFreeze = true;
+  document.body.classList.add('frozen');
+  if (sfx.master && sfx.ctx) { const g = sfx.master.gain, t = sfx.ctx.currentTime; g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0.25, t + 0.4); }
+}
+function endReadFreeze() {
+  if (!state.readFreeze) return;
+  state.readFreeze = false;
+  document.body.classList.remove('frozen');
+  if (sfx.master && sfx.ctx) { const g = sfx.master.gain, t = sfx.ctx.currentTime; g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0.8, t + 0.6); }
+  if (level === 3 && !state.dying && Math.random() < 0.3) {               // ... but something moved while you read
+    try { haunt.changeNow(); } catch (e) { console.error('haunt', e); }
+  }
+}
+function closeDoc() { endReadFreeze(); state.docOpen = false; $('#doc').classList.add('hidden'); $('#doc').classList.remove('her', 'sticky', 'caps', 'torn', 'ripped', 'handp'); if (herNotes.reading) herNotes.onClosed(); }
+/** One of her pages: lavender, torn, a red-brown scrawl. */
+function showHer(text, style) {
+  state.docOpen = true; const d = $('#doc'); d.classList.remove('hand', 'caps', 'torn', 'ripped', 'handp'); d.classList.add('her');
+  if (style) d.classList.add(style === 'hand' ? 'handp' : style, 'ripped');
+  d.innerHTML = '<div class="herw"></div><div class="small">E — put it down</div>';
+  d.querySelector('.herw').textContent = text;
+  if (style === 'hand') d.querySelector('.herw').innerHTML = HANDPRINT;
+  d.classList.remove('hidden');
+}
+// her handprint, in red paint, dragged down the page
+const HANDPRINT = (() => {
+  // her hand: long, too long, thin fingers, pressed flat in blood and dragged down the page
+  const F = [[-46, -38, 16, 64, -0.62], [-24, -66, 15.5, 92, -0.2], [0, -74, 16, 104, 0], [23, -68, 15.5, 94, 0.17], [43, -48, 14, 74, 0.42]];
+  const fing = F.map(([x, y, w, l, a]) => `<g transform="translate(${x} ${y}) rotate(${a * 57.3})"><rect x="${-w / 2}" y="${-l}" width="${w}" height="${l + 18}" rx="${w / 2}"/><ellipse cx="0" cy="${-l * 0.55}" rx="${w * 0.62}" ry="${w * 0.55}"/><ellipse cx="0" cy="${-l * 0.2}" rx="${w * 0.6}" ry="${w * 0.5}"/></g>`).join('');
+  const drips = [[-30, 44, 120], [-14, 52, 160], [2, 50, 110], [18, 48, 150], [33, 40, 90], [-40, 30, 70]].map(([x, y, l]) => `<rect x="${x - 3}" y="${y}" width="6" height="${l}" rx="3"/><ellipse cx="${x}" cy="${y + l}" rx="5" ry="6.5"/>`).join('');
+  return `<svg viewBox="-110 -190 220 380" width="250" height="430" style="display:block;margin:-10px auto 0">
+<defs><filter id="smr" x="-20%" y="-20%" width="140%" height="140%"><feTurbulence type="fractalNoise" baseFrequency=".045" numOctaves="3" seed="11"/><feDisplacementMap in="SourceGraphic" scale="12"/></filter>
+<filter id="wet"><feGaussianBlur stdDeviation="2.4"/></filter></defs>
+<g filter="url(#smr)" transform="rotate(-8)">
+ <g fill="#2e0403" opacity=".55" filter="url(#wet)" transform="translate(3 4)"><path d="M-55 -20 Q-62 30 -40 52 Q0 74 40 50 Q60 28 52 -26 Q30 -44 0 -42 Q-34 -44 -55 -20Z"/>${fing}</g>
+ <g fill="#6c0d08" opacity=".92"><path d="M-55 -20 Q-62 30 -40 52 Q0 74 40 50 Q60 28 52 -26 Q30 -44 0 -42 Q-34 -44 -55 -20Z"/>${fing}<path d="M-56 -8 Q-84 -20 -92 -52 Q-88 -60 -80 -54 Q-70 -30 -48 -22Z"/></g>
+ <g fill="#5a0906" opacity=".6">${drips}</g>
+ <g fill="#b0201a" opacity=".22"><ellipse cx="-4" cy="6" rx="24" ry="20"/><ellipse cx="0" cy="-118" rx="5" ry="16"/></g>
+</g></svg>`;
+})();
+/** Alfred's note: a yellow sticky note, in pencil. */
+function readAlfred() {
+  alfred.seen = true; sfx.paper();
+  state.docOpen = true; const d = $('#doc'); d.classList.remove('her'); d.classList.add('hand', 'sticky');
+  d.innerHTML = `<div class="hw"></div><div class="small">E — put it back</div>`;
+  d.querySelector('.hw').innerHTML = alfred.text().replace(/\n/g, '<br/>');
+  d.classList.remove('hidden');
+}
 function toggleNotebook() {
   const nb = $('#notebook');
   if (!nb.classList.contains('hidden')) return nb.classList.add('hidden');
-  const f = c2.found, parts = [];
-  if (f.log) parts.push(c2.logText());
-  if (f.note) parts.push(c2.noteText());
-  if (f.diagram) parts.push(c2.diagramText());
-  if (f.notice) parts.push(c2.noticeText());
+  // the checklist: each clue still to find is a line to tick off; once found, the clue itself takes its place
+  const f = c2.found, parts = [], esc = t => t.replace(/</g, '&lt;');
+  const todo = (what, where) => parts.push(`<div class="todo"><b>☐ ${what}</b><div>${where}</div></div>`);
+  if (f.log) parts.push(`<pre>${esc(c2.logText())}</pre>`); else todo('The maintenance log', 'In a drawer, on a booth seat or on a booth table.');
+  if (f.note) parts.push(`<pre>${esc(c2.noteText())}</pre>`); else todo("Hale's note", 'In a drawer, on a booth seat or on a booth table.');
+  if (f.diagram) parts.push(`<pre>${esc(c2.diagramText())}</pre>`); else todo('The railway diagram', 'On a wall.');
+  if (f.notice) parts.push(`<pre>${esc(c2.noticeText())}</pre>`); else todo('The warning notice', 'On a wall.');
+  if (alfred.seen) parts.push(`<pre>${esc('A yellow note, inside a washroom door:\n\n' + alfred.text())}</pre>`);
   const n = c2.foundCount();
-  nb.innerHTML = `<h3>NOTEBOOK — ${n}/4 clues</h3>` + (parts.length ? '<div class="cards">' + parts.map(t => `<pre>${t.replace(/</g, '&lt;')}</pre>`).join('') + '</div>' : '<p>Nothing yet. Search drawers, booth seats and booth tables, and read the walls.</p>') + '<div class="small">TAB — close</div>';
+  nb.innerHTML = `<h3>NOTEBOOK — ${n}/4 clues</h3><div class="cards">${parts.join('')}</div>` +
+    `<div class="small">${n === 4 ? 'All four found: set the signal relay, by the door you came in · ' : ''}TAB — close</div>`;
   nb.classList.remove('hidden');
 }
 function missingList() { return c2.missing(); }
@@ -664,6 +935,8 @@ function padGuide() {
        row('Ⓑ hold', 'crouch / sneak') + row('Ⓨ', 'flashlight on / off') + row('Ⓐ', 'open doors · hide in a washroom · leave it') +
        row('Ⓐ hold', 'brace the washroom door when it tries to force it') + row('☰ Menu', 'how this carriage works') + row('D-pad ↓', 'this guide') + '</table>';
   if (level === 1) h += '<h3>CARRIAGE 1</h3><table>' + row('Ⓧ', 'pull the override lever (when you can see it)') + '</table>';
+  else if (level === 3) h += '<h3>CARRIAGE 3</h3><table>' + row('Ⓐ', 'turn him over · open his case · the music box · read · a drawer') + row('Ⓐ', 'at a table end: crawl under the table / out') +
+       row('Ⓐ', 'sit at the piano · step away') + row('D-pad ← →', 'at the piano: choose a key') + row('Ⓧ', 'at the piano: play it') + row('Ⓧ', 'pull the uncoupling lever (once it hums)') + row('⧉ View', "Hale's pages and the tune") + '</table>';
   else h += '<h3>CARRIAGE 2</h3><table>' + row('Ⓐ hold', 'search a drawer quietly') + row('Ⓐ tap', 'yank it open (fast, loud)') + row('Ⓐ', 'read a clue · step up to the relay') +
        row('⧉ View', 'notebook of clues you found') + row('D-pad ← ↑ →', 'at the relay: click lever 1 / 2 / 3') + row('Ⓧ', 'at the relay: pull it') + row('Ⓑ', 'at the relay: step away') + '</table>';
   return h + '<p class="ctl">Press <b>D-pad ↓</b> again to close</p>';
@@ -679,6 +952,9 @@ function keyGuide() {
        row(K('C') + ' hold', 'sneak / crouch') + row(K('F'), 'flashlight on / off') + row(K('E'), 'open doors · hide in a washroom · leave it') +
        row(K('E') + ' hold', 'brace the washroom door when it tries to force it') + row(K('M'), 'this guide') + row(K('I'), 'how this carriage works') + '</table>';
   if (level === 1) h += '<h3>CARRIAGE 1</h3><table>' + row(K('Q'), 'pull the override lever (when you can see it)') + '</table>';
+  else if (level === 3) h += '<h3>CARRIAGE 3</h3><table>' + row(K('E'), 'turn him over · open his case · the music box · read · a drawer') + row(K('E'), 'at either end of the dining table: crawl under it / out') +
+       row(K('E'), 'sit at the piano · step away') + row(K('←') + K('→') + ' or ' + K('A') + K('D'), 'at the piano: choose a key') + row(K('SPACE'), 'at the piano: play it') +
+       row(K('Q'), 'pull the uncoupling lever (once it hums)') + row(K('TAB'), "Hale's pages and the tune") + '</table>';
   else h += '<h3>CARRIAGE 2</h3><table>' + row(K('E') + ' hold', 'search a drawer quietly') + row(K('E') + ' tap', 'yank it open (fast, loud)') +
        row(K('E'), 'read a clue · step up to the relay · put a letter away') + row(K('TAB'), 'notebook of clues you found') +
        row(K('1') + K('2') + K('3'), 'at the relay: click that lever to its next notch') + row(K('Q'), 'at the relay: pull it') + row(K('E'), 'at the relay: step away') + '</table>';
@@ -694,12 +970,23 @@ function helpGuide() {
     h += sec('🚪 HIDE', 'Washrooms hide you for 45 seconds. If it forces the door, <b>hold E</b> to brace it.');
     h += sec('⏱ 15:00', 'When the clock runs out, she knows where you are and comes for you. The override still works if you can reach it.');
     h += sec('⚠ AFTER THE OVERRIDE', 'You see the train break off the loop (after the first time, hold <b>SPACE</b> / <b>Ⓐ</b> to skip). The surge stuns it for 3 seconds. Then it always knows where you are and is faster than you. Hide in a washroom to break the chase, or run for the green door.');
+  } else if (level === 3) {
+    h += sec('🎯 GOAL', 'Find out who was playing the lounge piano → find the 10 notes of the tune → play them → find the humming lever → pull it → run for the green door at the front.');
+    h += sec('🧍 HALE', 'A man lies in the middle car, the Lounge. <b>E</b> to turn him over: the note in his pocket has the <b>first 6 notes</b>. His <b>suitcase</b> is somewhere in the carriage, different every game: on a booth seat, on a booth table, or up on a luggage rack, in any car (opening it is loud). His pages say where the rest are.');
+    h += sec('🎵 THE OTHER 4 NOTES', 'Notes 7 and 8: the <b>music box</b> (it isn\'t always where Hale found it: his journal says where he left it). Notes 9 and 10: the <b>songbook</b>, in a drawer of one of the writing desks in the <b>Library</b> (front car). <b>TAB</b> shows everything you have read and the tune so far.');
+    h += sec('🎹 THE PIANO', '<b>E</b> sit down · <b>← →</b> choose a key (the playable keys are labelled C to C) · <b>SPACE</b> play · <b>E</b> step away. A right note rings; a wrong one is sour, louder, and loses your last 2 notes. <b>Every note brings her</b>, and the more you play in a row, the faster she comes (4 in a row and she charges). Listen for her footsteps: play as many as you dare, then run and hide. If she reaches you at the piano, it\'s over.');
+    h += sec('🔊 THE LEVER', 'When the tune is done you see what the lever looks like, never where it is. It <b>hums</b>, with no light: stand still and listen (it goes quiet when she is near). Pull it with <b>Q</b>, then run for the green door at the front.');
+    h += sec('🫣 HIDE', 'Washrooms are safest. <b>Under the dining table</b> (crawl in from either end): she can\'t see you, but the longer she stays in the Lounge, the likelier she looks under it. Booths and behind the bar: she sometimes checks. <b>Behind her is not safe any more.</b>');
+    h += sec('👁 DON\'T LOOK AT HER', 'She can <b>feel you looking</b>. When she is close (wherever you are, booths and cover too), keep your eyes off her face: your heart starts pounding, then she stops and turns her head... look away. Stare too long and she knows exactly where you are. Her feet under a washroom door, or from under the table, are safe to watch.');
+    h += sec('⏱ 20:00 + 7:00', '20 minutes for the tune, then 7 to find the lever. If either runs out, she knows where you are.');
+    h += sec('⚠ AFTER THE LEVER', 'Once you pull it, she <b>always knows where you are</b> and comes for you, whatever you do. Run for the green door at the front. A washroom only buys you a moment.');
   } else {
     h += sec('🎯 GOAL', 'Find 4 clues → set the relay → pull it → run to the green door at the far end.');
     h += sec('🧩 CLUES', '<b>Two on the walls</b>: the <b>diagram</b> and the <b>notice</b>, each on an end wall or a partition between the seats. The diagram turns symbols into numbers; the notice says how one smudged lever changed.<br/><b>Two hidden</b>: the <b>maintenance log</b> and <b>Hale\'s note</b>, each in a drawer, on a booth seat, or on a booth table. The log gives the lever settings as symbols (one smudged, one torn out); the note says where the torn-out lever sits.<br/>The four are never all in one car. <b>TAB</b> notebook keeps every clue you have found.');
     h += sec('🎚 RELAY', 'Always in the <b>back car, by the door you came in</b>. Locked until you have found all 4 clues. <b>E</b> step up · <b>1 2 3</b> click a lever · <b>Q</b> pull. Wrong pulls are loud; two jam it for 20 s.');
     h += sec('👁 IT IS PARTLY BLIND', 'It hunts by <b>sound and movement</b> more than sight. Stay low and still. Your flashlight gives you away, but you need it to read.');
     h += sec('🚪 HIDE', 'Washrooms, or crouch in a booth with your light off. <b>It sometimes checks booths.</b>');
+    h += sec('👁 DON\'T LOOK AT HER', 'She can <b>feel you looking</b>. When she is close, keep your eyes off her face: your heart starts pounding, then she stops and turns her head... look away. Stare too long and she knows exactly where you are. Her feet under a washroom door are safe to watch.');
     h += sec('⏱ 15:00', 'At <b>0:00</b> it knows where you are. When you pull the relay it hears it and comes to check: <b>get moving</b>, quietly, to the green door at the far end.');
   }
   h += '<p class="ctl"><span class="key">M</span> keybinds · press <span class="key">I</span> again to close</p>';
@@ -788,11 +1075,12 @@ function updateCutscene(dt, raw) {
     cutscene.update(dt);
     const t = cutscene.t;
     // the caption types itself out as the signal turns green, and fades before the end
-    const cap = $('#cineCaption'), n = Math.max(0, Math.floor((t - 3.7) * 30));
+    const LEN = cutscene.length ?? SWITCH_CUTSCENE_LENGTH;
+    const cap = $('#cineCaption'), n = Math.max(0, Math.floor((t - (cutscene.captionAt ?? 3.7)) * 30));
     cap.textContent = state.cineCaption.slice(0, n);
-    cap.style.opacity = Math.max(0, Math.min(1, (SWITCH_CUTSCENE_LENGTH - 0.7 - t) / 0.6)).toFixed(2);
+    cap.style.opacity = Math.max(0, Math.min(1, (LEN - 0.7 - t) / 0.6)).toFixed(2);
     // fade in from black, fade out at the end
-    $('#cineFade').style.opacity = Math.max(0, Math.min(1, Math.max(1 - t / 0.35, (t - (SWITCH_CUTSCENE_LENGTH - 0.45)) / 0.45))).toFixed(3);
+    $('#cineFade').style.opacity = Math.max(0, Math.min(1, Math.max(1 - t / 0.35, (t - (LEN - 0.45)) / 0.45))).toFixed(3);
   } else if (cineFadeT > 0) {
     cineFadeT = Math.max(0, cineFadeT - raw);
     $('#cineFade').style.opacity = (cineFadeT / 0.45).toFixed(3);
@@ -803,6 +1091,11 @@ function updateCutscene(dt, raw) {
 function pullLever() {
   if (!state.playing || state.over || state.dying || state.trans) return;
   if (level === 2) { if (state.panelMode) pullRelay(); return; }
+  if (level === 3) {
+    if (state.pianoMode) return;
+    if (state.near === 'c3' && state.c3near?.kind === 'lever') pullC3Lever();
+    return;
+  }
   if (state.near === 'panel' && !state.obj) {
     state.obj = 1;
     state.esc = 1.3;
@@ -827,29 +1120,43 @@ function enterWashroom(wc) {
   state.hiding = wc;
   state.entryAtt = state.att;
   state.wcUses++;
-  state.saw = (creature.state === 'hunt' && d < 14) || d < 6;
+  state.saw = creature.state !== 'outside' && ((creature.state === 'hunt' && d < 14) || d < 6);   // (not through the end door before she's even in)
   state.unbraced = 0;
   creature.canReturn = true;                     // she may fake leaving once during this hide
   state.wcTimer = TUNE.hideLimit;
   state.wcBeep = 4;
+  herNotes.enteredWashroom(wc);
+  if (alfred.level !== level) alfred.reset(level);   // (a carriage it hasn't been set up for yet)
+  alfred.onHide(wc);
   startTransition('enter', wc);
   // she was right on your heels: you don't get the door shut in time
   if (creature.state === 'hunt' && d < (state.desperate ? 3.0 : 2.4)) state.trans.grab = true;
+  state.lastWc = wc; state.memForce = false;
+  if (level === 3) {
+    const key = 'wc:' + wc.id, n = state.wcCount[key] = (state.wcCount[key] || 0) + 1;
+    if (n === 3) remember(key);                               // the same washroom again and again: she notices the habit
+    const m = remembers(key);
+    if (m && !state.saw && Math.random() < Math.min(0.9, 0.55 + 0.2 * m)) state.memCheck = { key, wc, t: (2.5 + Math.random() * 5) / (m > 1 ? 1.5 : 1), sus: m > 1 };
+  }
   if (state.saw) creature.goToDoor(wc, true);
   else {
     if (state.att >= TUNE.stages.hunted) state.att = state.desperate ? 92 : 80;     // it lost you (but keeps searching when desperate)
-    if (state.entryAtt >= 60 && Math.random() < TUNE.washroom.rattleIfHot) creature.goToDoor(wc, false);
+    if (creature.state !== 'outside' && state.entryAtt >= 60 && Math.random() < TUNE.washroom.rattleIfHot) creature.goToDoor(wc, false);
   }
 }
 
 function leaveWashroom() {
+  herNotes.leftWashroom();
+  state.memCheck = null;
+  if (level === 3) haunt.cameOut();
   const wc = state.hiding;
   state.graceT = 3.2;                                          // a moment to slip away before it registers you
   const d = Math.hypot(creature.pos.x - wc.doorPos.x, creature.pos.z - wc.doorPos.z);
   startTransition('exit', wc);
-  // she's at your door (any part of a visit, including walking off or her fake leave), or simply standing right outside it
-  // she's at your door (any part of a visit, including walking off or her fake leave), or simply standing right outside it
-  if ((d < 3.2 && ['linger', 'rattle', 'toDoor', 'force', 'leave', 'away'].includes(creature.state)) || (d < 2.2 && creature.state !== 'outside')) {
+  // she's at your door (any part of a visit, including walking off or her fake leave), or simply standing right outside it.
+  // (Visiting the washroom next door doesn't count: you get out, and a moment before she can turn on you.)
+  const elsewhere = creature.wc && creature.wc !== wc;
+  if ((d < 3.2 && !elsewhere && ['linger', 'rattle', 'toDoor', 'force', 'leave', 'away'].includes(creature.state)) || (d < 2.2 && creature.state !== 'outside' && !elsewhere)) {
     state.trans.doom = true;                                   // it was waiting: it gets you as the door opens
   }
 }
@@ -890,7 +1197,7 @@ function updateTransition(dt) {
   if (t >= 1.42) {
     wc.door.rotation.y = wc.baseRot;
     if (T.type === 'exit') {
-      state.hiding = null;
+      state.hiding = null; state.exitGrace = 1.0;                  // a second after the door, before anything can get you
       if (state.desperate && !['lunge', 'stunned'].includes(creature.state)) {   // it whips round — wherever it is
         creature.turnTo(Math.atan2(camera.position.x - creature.pos.x, camera.position.z - creature.pos.z), 1, 1);
         creature.wc = null; creature.state = 'hunt'; creature.target = null;
@@ -909,22 +1216,38 @@ function forceChance() {
 
 function catchPlayer(reason = 'The Mourner caught you.') {
   $('#keys').classList.add('hidden'); guideKind = null;
-  if (state.dying || state.over) return;
+  if (state.dying || state.over || state.devGhost) return;          // (dev menu ghost: she can't catch you)
+  if (state.exitGrace > 0 && !state.trans) return;                   // just out of a washroom: a second's grace
+  remember(hideKey() || (state.trans?.wc ? 'wc:' + state.trans.wc.id : null));   // she'll look there first next time
   state.dying = true;
+  if (state.docOpen) closeDoc();                                    // (whatever you were reading: she's here)
   state.deathT = 0; state.scareCut = false;
   state.deathReason = reason;
   if (state.hiding) state.hiding.door.rotation.y = state.hiding.baseRot - 1.3;   // the door bursts open
-  // four kinds of kill, never the same one twice in a row
-  const kinds = ['lunge', 'behind', 'loom', 'twist'].filter(k => k !== state.lastScare);
+  // four kinds of kill, never the same one twice in a row. She never comes through anything: the kill comes from where
+  // she really is (she reached you along the open paths). In front of you: lunge / loom / twist; behind you: you turn round.
   const fromCeiling = creature.ceilK > 0.5;
-  // from the ceiling on the dash for the green door: she passes over your head and kills you from IN FRONT, where you're looking
-  const kind = state.scare = state.lastScare = fromCeiling ? (level === 1 && state.obj ? (Math.random() < 0.5 ? 'neck' : 'dropfront') : 'drop')
-                                                         : kinds[Math.floor(Math.random() * kinds.length)];
-  state.scareHit = false; state.yaw0 = state.yaw; state.eye0 = camera.position.clone(); state.neckSet = false; state.neckMax = 0; state.neckS = 0; state.landed = false;
-  const fwd = new THREE.Vector3(-Math.sin(state.yaw), 0, -Math.cos(state.yaw));
-  camera.rotation.set(0, state.yaw, 0, 'YXZ');
+  const toHer = new THREE.Vector3(creature.pos.x - camera.position.x, 0, creature.pos.z - camera.position.z);
+  const herDist = Math.max(0.3, toHer.length()); toHer.normalize();
+  const herYaw = Math.atan2(-toHer.x, -toHer.z);
+  const ahead = -Math.sin(state.yaw) * toHer.x - Math.cos(state.yaw) * toHer.z;     // 1 = straight ahead, -1 = right behind you
+  const pool = (ahead > -0.2 ? ['lunge', 'loom', 'twist'] : ['behind', 'loom']).filter(k => k !== state.lastScare);   // from behind: you turn, or you're knocked down and spun round
+  const kind = state.scare = state.lastScare = state.pianoKill ? 'piano' : state.under ? 'table'
+    : fromCeiling ? (level === 1 && state.obj ? (Math.random() < 0.5 ? 'neck' : 'dropfront') : 'drop')
+    : (pool.length ? pool : ahead > -0.2 ? ['loom'] : ['behind'])[Math.floor(Math.random() * Math.max(1, pool.length))];
+  state.scareHit = false; state.yawStart = state.yaw; state.yaw0 = fromCeiling ? state.yaw : herYaw; state.eye0 = camera.position.clone(); state.neckSet = false; state.neckMax = 0; state.neckS = 0; state.landed = false;
+  state.herDist = herDist;
+  const fwd = new THREE.Vector3(-Math.sin(state.yaw0), 0, -Math.cos(state.yaw0));
+  camera.rotation.set(0, kind === 'behind' ? state.yaw : state.yaw0, 0, 'YXZ');
   sfx.setChase(false);
-  if (kind === 'lunge') { creature.lunge(camera); scareHit(); }
+  if (kind === 'piano') {                               // grabbed from behind and dragged off the stool onto the floor
+    creature.scarePose('Loom'); creature.root.visible = true;
+    sfx.burst({ freq: 140, gain: 1.2, dur: 0.3 }); sfx.sourNote(0);
+  } else if (kind === 'table') {                               // the cloth lifts at the end of the table: she's down there with you
+    // face-on, at your height under the table (the rest of her is below the floor line, out of sight), bleeding, grinning
+    creature.scarePose('Scare'); creature.scareFace(true); creature.placeFace(camera.position, fwd, Math.max(0.6, herDist - 0.3), 0.02);
+    sfx.burst({ freq: 300, q: 1, type: 'bandpass', gain: 0.5, dur: 0.3 }); sfx.cloth(0.3);
+  } else if (kind === 'lunge') { creature.lunge(camera); scareHit(); }
   else if (kind === 'behind') {                         // a breath on your neck... you turn, and she is there
     creature.scarePose('Scare'); creature.placeFace(camera.position, fwd.clone().negate(), 0.5);
     sfx.growl(0.6, 0);
@@ -946,19 +1269,20 @@ function catchPlayer(reason = 'The Mourner caught you.') {
     creature.placeFace(camera.position, state.dropDir, 0.95, 0.1);
     sfx.growl(0.9, 0);
   } else {                                              // she stands there; her head cracks over sideways... then she's on you
-    creature.scarePose('Twist'); creature.placeFace(camera.position, fwd, 1.0);
+    creature.scarePose('Twist'); creature.placeFace(camera.position, fwd, Math.min(1.0, herDist));
     sfx.growl(1.0, 0);
   }
-  if (['loom', 'twist', 'drop', 'neck', 'dropfront'].includes(kind)) flashlight.visible = true;   // so you see her face, not a silhouette
+  if (['loom', 'twist', 'drop', 'neck', 'dropfront', 'table'].includes(kind)) flashOn(true);   // so you see her face, not a silhouette
   $('#hud').style.visibility = 'hidden';
   if (padMode) pad.rumble(900, 1, 1);
 }
 function scareHit() {                                    // the moment of the scare: shriek, flash, rumble
   if (state.scareHit) return;
   state.scareHit = state.deathT || 0.0001;
-  sfx.jumpscare();
+  if (!sfx.jumpscare()) sfx.doorScreech?.();              // her scream (or, before it has loaded, the door shriek)
   $('#scareFlash').style.opacity = 1;
-  if (padMode) pad.rumble(700, 1, 1);
+  renderer.domElement.style.filter = 'grayscale(1) contrast(1.35) brightness(0.95)';   // the colour drains out of everything
+  if (padMode) pad.rumble(900, 1, 1);
 }
 
 function showGameOver() {
@@ -1062,6 +1386,7 @@ function padDown(i) {
     return;
   }
   if (state.panelMode && i === 1) return closeRelay();             // Ⓑ steps away from the relay
+  if (state.pianoMode && i === 1) return closePiano();
   const code = BUTTON_KEYS[i];
   if (code) dispatchEvent(new KeyboardEvent('keydown', { code }));
 }
@@ -1119,15 +1444,44 @@ function tick(dt, t) {
   const sl = state.slam > 0 ? (state.slam -= dt * 2.2, Math.max(0, state.slam)) : 0;      // door slams shake the view
   camera.rotation.set(state.pitch + (Math.random() - 0.5) * 0.05 * sl, state.yaw + (Math.random() - 0.5) * 0.04 * sl,
                       state.roll + (state.shake2 > 0 ? (Math.random() - 0.5) * 0.03 * state.shake2 : 0) + (Math.random() - 0.5) * 0.03 * sl, 'YXZ');
-  flashlight.visible = state.flash;
+  if ((flashlight.intensity > 0) !== !!state.flash) flashOn(state.flash);
   const p = camera.position;
   const S = TUNE.stamina;
 
   // ---- movement + stamina
   let moving = false, sprinting = false, sneaking = false;
-  if (state.panelMode || state.docOpen) {
-    // standing still at the relay / reading: no walking (mouse look still works)
+  if (state.panelMode || state.docOpen || state.pianoMode || state.holding) {
+    // standing still at the relay / reading / at the piano / holding Hale up: no walking (mouse look still works)
+    if (state.pianoMode) { state.crouch = 0; p.y = TUNE.eye - 0.25; }
+    if (state.holding) {
+      state.crouch = 0; p.y = state.holdY;
+      const mv = keys[CTRL.fwd] || keys[CTRL.back] || keys[CTRL.left] || keys[CTRL.right] || (padMode && pad.mag > 0.5);
+      if (mv && !state.docOpen && state.layT == null) layDown();                                  // moving lets him go
+    }
+  } else if (state.tableAnim) {
+    updateTableAnim(dt);
+    sneaking = true; state.sneaking = true;                 // getting down / crawling out: you're low, not stood up in the open
+  } else if (state.under) {
+    // under the dining table: crawling, quiet, inside the cloth
+    const B = c3.underBounds();
+    const inMove = keys[CTRL.fwd] || keys[CTRL.back] || keys[CTRL.left] || keys[CTRL.right] || (padMode && pad.mag > 0);
+    if (inMove) {
+      fwd.set(Math.sin(state.yaw), 0, Math.cos(state.yaw)); right.set(fwd.z, 0, -fwd.x); move.set(0, 0, 0);
+      if (keys[CTRL.fwd]) move.sub(fwd);
+      if (keys[CTRL.back]) move.add(fwd);
+      if (keys[CTRL.left]) move.sub(right);
+      if (keys[CTRL.right]) move.add(right);
+      if (padMode && pad.mag > 0) move.addScaledVector(fwd, pad.ly).addScaledVector(right, pad.lx);
+      move.normalize().multiplyScalar(0.7 * dt);
+      p.x = THREE.MathUtils.clamp(p.x + move.x, B.minX, B.maxX);
+      p.z = THREE.MathUtils.clamp(p.z + move.z, B.minZ, B.maxZ);
+    }
+    state.sneaking = true; state.crouch = 0;
+    p.y = 0.3 + (inMove ? Math.sin(t * 7) * 0.008 : 0);
   } else if (!state.hiding) {
+    // standing inside a piece of furniture (it can happen as you get up from under the table, or off your knees):
+    // you'd never be able to move, so step out to the nearest free spot
+    if (!state.trans && !state.tableAnim && !state.holding && !state.pianoMode && train.blocked(camera.position.x, camera.position.z, TUNE.radius)) unstick();
     moving = keys[CTRL.fwd] || keys[CTRL.back] || keys[CTRL.left] || keys[CTRL.right];
     const padMove = padMode && pad.mag > 0;
     moving = moving || padMove;
@@ -1157,7 +1511,7 @@ function tick(dt, t) {
     state.sneaking = sneaking;
     const bob = moving ? Math.sin(t * (sprinting ? 12 : sneaking ? 6 : 9)) * (sprinting ? 0.04 : sneaking ? 0.01 : 0.025) : 0;
     // crouch lowers you smoothly; in carriage 2 you get right down, almost lying flat
-    state.crouch = THREE.MathUtils.lerp(state.crouch || 0, sneaking ? (level === 2 ? 1.1 : 0.35) : 0, Math.min(1, dt * 7));
+    state.crouch = THREE.MathUtils.lerp(state.crouch || 0, sneaking ? (level === 2 || level === 3 ? 1.1 : 0.35) : 0, Math.min(1, dt * 7));
     p.y = TUNE.eye + bob * (1 - state.crouch * 0.6) + Math.sin(t * 1.7) * 0.006 - state.crouch;
   } else if (!state.trans) {
     // a few careful steps inside the washroom (quiet; stays within the little room)
@@ -1194,8 +1548,9 @@ function tick(dt, t) {
 
   if (state.breach > 0) updateBreach(dt);
   if (level === 2) updateC2(dt);
+  if (level === 3) updateC3(dt, t, moving);
   if (level === 1 && !state.obj && !state.desperate && state.c1time > 0) {
-    state.c1time = Math.max(0, state.c1time - dt);
+    if (!state.devTimerHold) state.c1time = Math.max(0, state.c1time - dt);
     if (state.c1time <= 0) {                                       // out of time: as if the lever was pulled, but the door stays red
       state.desperate = true; state.att = 100; state.lastNoiseZ = camera.position.z; state.perceiveT = 0;
       sfx.sting(); sfx.growl(0);
@@ -1203,12 +1558,13 @@ function tick(dt, t) {
     }
   }
   if (state.graceT > 0) state.graceT -= dt;
+  if (state.exitGrace > 0) state.exitGrace -= dt;
   updateScares(dt);
   if (state.ease) updateEase(dt);
   // ---- attention: noise you make, scaled by how close it is
   const d = creature.state === 'outside' ? 99 : creatureDist();
   let noise = 0;
-  if (!state.hiding && moving) noise = sneaking ? TUNE.noise.sneak : sprinting ? TUNE.noise.sprint : TUNE.noise.walk;
+  if (!state.hiding && !state.under && moving) noise = sneaking ? TUNE.noise.sneak : sprinting ? TUNE.noise.sprint : TUNE.noise.walk;
   if (state.exhausted && !state.hiding) noise += TUNE.noise.exhausted;
   if (state.critical) noise *= 2;                       // carriage 2 critical state: it hears everything
   const prox = THREE.MathUtils.clamp(1.7 - d / 22, 0.35, 1.7);
@@ -1217,7 +1573,7 @@ function tick(dt, t) {
   // unless you're in line with the doorway.
   state.seen = false;
   let sightGain = 0;
-  if (!state.hiding && creature.state !== 'lunge' && creature.state !== 'outside') {
+  if (!state.hiding && !state.under && creature.state !== 'lunge' && creature.state !== 'outside') {
     const vx = (p.x - creature.pos.x) / Math.max(d, 1e-3), vz = (p.z - creature.pos.z) / Math.max(d, 1e-3);
     const f = creature.forward;
     const SG = TUNE.sight;
@@ -1226,6 +1582,9 @@ function tick(dt, t) {
     if (state.desperate) range = sneaking ? SG.desperateSneak : TUNE.desperate.sightRange;
     else if (sneaking) range *= SG.sneakMul;
     if (sneaking && inSeats) range = Math.min(range, SG.seatsRange);
+    if (level === 3 && !state.desperate && sneaking && inSeats)                // booths and cover work as in carriage 2: crouched, light off, she has to be on top of you
+      range = Math.min(range, state.flash ? TUNE.c2.sight.boothLit : TUNE.c2.sight.booth);
+    if (state.tableAnim) range = Math.min(range, state.flash ? TUNE.c2.sight.boothLit : 1.5);   // getting under the cloth: low, half in already
     if (level === 2 && !state.desperate) {
       const V = TUNE.c2.sight;
       range = sprinting ? V.sprint : moving ? (sneaking ? V.crouchWalk : V.walk) : (sneaking ? V.crouchStill : V.still);
@@ -1246,24 +1605,27 @@ function tick(dt, t) {
     if (inView && (d < instant || state.viewT > glimpse)) state.seen = true;
     state.vis = inView ? Math.min(1, 0.35 + state.viewT / glimpse) : !walled && f.x * vx + f.z * vz > cone && d < range + 5 ? 0.25 * (1 - (d - range) / 5) : 0;
     const feel = sneaking ? TUNE.sight.feelSneak : sprinting ? TUNE.sight.feelSprint : moving ? TUNE.sight.feelWalk : TUNE.sight.feelSneak;
-    const boothed = level === 2 && !state.desperate && sneaking && inSeats;      // crouched in a booth: it can't hear you breathe from the aisle
+    const boothed = (level === 2 || level === 3) && !state.desperate && sneaking && inSeats;      // crouched in a booth: it can't hear you breathe from the aisle
     if (!walled && d < (boothed ? TUNE.c2.sight.booth : feel)) state.seen = true;
-    if (boothed && creature.state === 'wander' && d < 5 && Math.random() < dt * (c2.coverAt(p) === 'booth' ? 0.02 : 0.01)) {   // she checks your hiding spot: 2% a second in a booth, 1% in other cover
+    if (boothed && level === 2 && creature.state === 'wander' && d < 5 && Math.random() < dt * (c2.coverAt(p) === 'booth' ? 0.02 : 0.01)) {   // she checks your hiding spot: 2% a second in a booth, 1% in other cover
       creature.target = new THREE.Vector3(Math.sign(p.x) * 0.95, 0, p.z); creature.pace = 0.9;    // it checks a booth: yours
     }                          // it hears you right behind it
     if (state.desperate && sprinting) state.seen = true;                 // desperate: it hears you sprint anywhere on the train
+    if (herNotes.watching) { state.seen = false; state.viewT = 0; }   // she's sitting across from you, watching: not yet
     if (state.seen && !['stunned', 'notice', 'lunge'].includes(creature.state) && creature.state !== 'hunt' && !creature.busy()) {
       creature.notice(TUNE.sight.notice);
     }
     if (state.seen && creature.state !== 'stunned') { if (state.att < 100) sfx.sting(); state.att = 100; sightGain = 1; }
     if (sightGain) { state.lastNoiseZ = p.z; state.lastKnown = p.clone(); state.perceiveT = 0; }
   }
+  updateGaze(dt, d);
+  updateSobs(dt, d);
   if (noise * prox > 12) { state.lastNoiseZ = p.z; state.lastKnown = p.clone(); state.perceiveT = 0; }
   state.perceiveT += dt;
   if (creature.state === 'outside') state.att = 0;
-  else if (state.att < TUNE.stages.hunted || state.hiding) {
+  else if (state.att < TUNE.stages.hunted || state.hiding || state.under) {
     const wasBelow = state.att < TUNE.stages.hunted;
-    state.att += (noise * prox + sightGain) * state.esc * dt - (state.hiding ? (state.desperate ? 10 : TUNE.decay.hiding) : TUNE.decay.normal) * dt;
+    state.att += (noise * prox + sightGain) * state.esc * dt - (state.hiding || state.under ? (state.desperate ? 10 : TUNE.decay.hiding) : TUNE.decay.normal) * dt;
     state.att = THREE.MathUtils.clamp(state.att, 0, 100);
     if (wasBelow && state.att >= TUNE.stages.hunted) { sfx.sting(); state.lostTimer = 0; }
   } else if (!state.hiding) {
@@ -1277,44 +1639,60 @@ function tick(dt, t) {
     if (state.att >= TUNE.stages.hunted || Math.abs(creature.pos.z - c2.relay.position.z) < 2.5) state.relayCheck = false;
     else { state.att = Math.max(state.att, 50); state.lastNoiseZ = c2.relay.position.z; }
   }
+  if (state.devGhost) { state.att = 0; state.seen = false; }       // dev menu ghost: she ignores you
   const A = state.att, ST = TUNE.stages;
   state.stage = A >= ST.hunted ? 'hunted' : A >= ST.stalked ? 'stalked' : A >= ST.uneasy ? 'uneasy' : 'calm';
+  // she's visiting another washroom (not yours) and you've given yourself away: she drops it and comes for you, now
+  const visiting = ['toDoor', 'rattle', 'force', 'linger', 'leave', 'away'].includes(creature.state) && creature.wc && creature.wc !== state.hiding;
+  if (visiting && state.stage === 'hunted') {
+    const w = creature.wc; if (w.door) w.door.rotation.y = w.baseRot;
+    creature.wc = null; creature.state = 'hunt'; creature.target = null; creature.pause = 0;
+    creature.turnTo?.(Math.atan2(p.x - creature.pos.x, p.z - creature.pos.z), 1, 1);
+  }
   creature.setMode({ hunted: 'hunt', stalked: 'stalk', uneasy: 'investigate', calm: 'wander' }[state.stage], state.lastNoiseZ);
 
   // ---- washroom events while hiding
   if (state.hiding) {
     const wc = state.hiding;
     const dd = Math.hypot(creature.pos.x - wc.doorPos.x, creature.pos.z - wc.doorPos.z);
-    if (creature.state === 'wander' && dd < 2 && !state.passChecked) {
+    if (level === 3) herNotes.maybeStart(dt, wc);
+    if (creature.state === 'wander' && dd < 2 && !state.passChecked && !herNotes.active && !herNotes.visitedThisHide) {
       state.passChecked = true;
-      if (Math.random() < (state.desperate ? TUNE.desperate.passChance : TUNE.washroom.passChance)) creature.goToDoor(wc, false);
+      if (Math.random() < (state.desperate ? TUNE.desperate.passChance : remembers('wc:' + wc.id) ? 0.75 : TUNE.washroom.passChance)) creature.goToDoor(wc, false);
     }
     if (dd > 4) state.passChecked = false;
     if (state.desperate && state.saw && !creature.busy()) { state.saw = false; creature.goToDoor(wc, true); }
     // time limit: 3-2-1 beeps, then you're pushed out (not while it's forcing the door — that fight finishes first)
-    if (!state.trans) {
+    if (herNotes.timerUp) state.wcTimer += dt;                // "take your time": the clock runs backwards
+    else if (!state.trans && !herNotes.holdTimer) {
       state.wcTimer = Math.max(0, state.wcTimer - dt);
       const sec = Math.ceil(state.wcTimer);
       if (sec <= 3 && sec >= 1 && sec < state.wcBeep) { state.wcBeep = sec; sfx.countdown(sec); }
-      if (state.wcTimer <= 0 && !breakingIn()) { sfx.countdown(0); leaveWashroom(); }
+      if (state.wcTimer <= 0 && !breakingIn()) { sfx.countdown(0); if (state.docOpen) closeDoc(); leaveWashroom(); }   // (whatever you were reading drops: you're out)
     }
     if (creature.state === 'force' && creature.wc === wc) {
+      if (!state.memForce) { state.memForce = true; remember(); }
       if (creature.prevState !== 'force') state.unbraced = 0;
       if (!bracing) state.unbraced += dt;
       if (state.unbraced > TUNE.washroom.braceFail) catchPlayer('The door gave way.');
     }
   }
   creature.prevState = creature.state;
+  try { herNotes.update(dt); if (level === 3) herNotes.updateBooth(dt); } catch (e) { console.error('her note failed', e); herNotes.abort(); }   // a note must never freeze the game
 
   // ---- interactions
-  state.near = ''; state.nearWc = null; state.c2near = null;
+  state.near = ''; state.nearWc = null; state.c2near = null; state.c3near = null;
   // the override only shows its prompt when you can actually see it: inside that washroom AND looking at it
   const lookingAtPanel = () => {
     const to = panelModel.position.clone().sub(camera.position).normalize();
     return camera.getWorldDirection(_v).dot(to) > 0.55;
   };
   if (level === 1 && state.hiding && !state.trans && !state.obj && panelSpot.wcId === state.hiding.id && lookingAtPanel()) state.near = 'panel';
-  if (!state.hiding) {
+  if (state.hiding && !state.trans && !state.docOpen && alfred.looking(camera, state.hiding)) state.near = 'alfred';   // only looking right at it
+  if (state.hiding && !state.trans && !state.docOpen && herNotes.canPick()) state.near = 'herNote';   // no prompt: you just look down at it
+  if (state.under) state.near = 'under';
+  else if (state.holding) state.near = 'holding';
+  else if (!state.hiding) {
     const pd = Math.hypot(p.x - panelModel.position.x, p.z - panelModel.position.z);
     const door = train.frontDoor();
     const plain = ['seats', 'between'].includes(panelSpot.kind);
@@ -1332,10 +1710,12 @@ function tick(dt, t) {
         const faceDoor = (lookH.x * _v3.x + lookH.z * _v3.z) / lh;
         if (faceDoor > 0.35 || creature.state === 'hunt') { state.near = 'washroom'; state.nearWc = wc; break; }
       }
-      const n = level === 2 ? c2.near(p, camera.getWorldDirection(_v3)) : null;
+      const n = level === 2 ? c2.near(p, camera.getWorldDirection(_v3)) : level === 3 && !state.pianoMode ? c3.near(p, camera.getWorldDirection(_v3)) : null;
       if (n) {
         const look = camera.getWorldDirection(_v2), facing = q => { _v3.set(q.x - p.x, 0, q.z - p.z).normalize(); return look.x * _v3.x + look.z * _v3.z; };
-        if (!state.nearWc || (creature.state !== 'hunt' && facing(n.pos) > facing(state.nearWc.doorFace))) { state.near = 'c2'; state.c2near = n; state.nearWc = null; }   // being chased, the door wins
+        if (!state.nearWc || (creature.state !== 'hunt' && facing(n.pos) > facing(state.nearWc.doorFace))) {   // being chased, the door wins
+          state.near = level === 3 ? 'c3' : 'c2'; if (level === 3) state.c3near = n; else state.c2near = n; state.nearWc = null;
+        }
       }
     }
   }
@@ -1343,9 +1723,15 @@ function tick(dt, t) {
   if (state.msgT > 0) state.msgT -= dt;
   if (state.msgT > 0 && !state.trans) say(state.msg);
   else if (state.trans) say('');
-  else if (state.panelMode) say('');
+  else if (state.near === 'herNote') say('E — pick it up');
+  else if (state.near === 'alfred') say('E — read the note');
+  else if (state.panelMode || state.pianoMode) say('');
+  else if (state.holding) say(state.layT != null ? '' : c3.noteTaken ? 'E — lay him down  ·  (moving lets go of him)' : 'E — take the note from his pocket');
+  else if (state.under) say(tableCheckSay());
   else if (state.ease) say(`Easing it open quietly… ${'▮'.repeat(Math.round(state.ease.t / TUNE.c2.easeTime * 8)).padEnd(8, '▯')}  (let go = yank it open)`);
-  else if (state.near === 'c2' && n2.kind === 'search') say(n2.s.opened ? 'E — read it again' : ['table', 'seat'].includes(n2.s.kind) ? `${n2.s.label} — E: pick it up and read` : `${n2.s.label} — hold E: ease open quietly · tap E: yank`);
+  else if (state.near === 'c3') say(c3Prompt(state.c3near));
+  else if (false) say(`Easing it open quietly… ${'▮'.repeat(Math.round(state.ease.t / TUNE.c2.easeTime * 8)).padEnd(8, '▯')}  (let go = yank it open)`);
+  else if (state.near === 'c2' && n2.kind === 'search') say(c2SearchSay(n2.s));
   else if (state.near === 'c2' && n2.kind === 'diagram') say(state.flash ? 'E — study the railway diagram' : 'Railway diagram — too dark to read · F flashlight');
   else if (state.near === 'c2' && n2.kind === 'notice') say(state.flash ? 'E — read the notice' : 'Notice — too dark to read · F flashlight');
   else if (state.near === 'c2' && n2.kind === 'relay') say(!c2.allFound() ? `Signal relay — find all 4 clues first (${c2.foundCount()}/4)` : c2.lockT > 0 ? `The relay is jammed — ${Math.ceil(c2.lockT)} s` : 'E — use the signal relay');
@@ -1361,19 +1747,26 @@ function tick(dt, t) {
   else if (state.stage === 'hunted') say(state.desperate ? 'IT IS FASTER THAN YOU — HIDE!' : 'IT IS HUNTING YOU — sprint, or break its line and hide');
   else if (state.obj) say('Reach the green door.');
   else if (level === 2) say("Find the log, Hale's note, the diagram and the notice · TAB notebook");
+  else if (level === 3) say(c3Hint());
   else say(controlsHint());
 
   // ---- creature
   // what the creature believes: your live position only while it can see/hear you (or, after the override,
   // whenever you're out in the open). Otherwise it goes by where it last noticed you.
-  const knows = !state.hiding && (state.perceiveT < 1.5 || state.desperate);
+  const knows = !state.hiding && !state.under && (state.perceiveT < 1.5 || state.desperate);
   const hideP = knows ? p : (state.lastKnown || creature.pos);
-  creature.update(dt, {
+  if (!state.devFreeze) creature.update(dt, {
     player: hideP, listener: p, zMin: Z_MIN() + 0.3, zMax: Z_MAX, doors: train.doors, esc: state.esc,
     huntSpeed: state.desperate ? TUNE.speed.sprint * TUNE.desperate.speedMult : 0,
     forceChance, lingerChance: TUNE.washroom.linger, onCatch: () => catchPlayer(), hiding: state.hiding,
     allFours: !!state.obj,                              // the door is green: she drops onto all fours
-    ceilingChance: level === 1 && state.obj ? 0.5 : 0.2,   // she takes to the ceiling: 1 in 5 chases, 1 in 2 on the run for the green door
+    ceilingChance: level === 1 && state.obj ? 0.5 : 0.2,
+    speedMul: level === 3 ? 1.25 : 1, patrolAny: level === 3,
+    hidingIn: state.hiding && !state.trans ? state.hiding : null,   // carriage 3 is cramped: she's quicker
+    noCeiling: level === 3 ? z => c3.noCeiling(z) : null,   // the lounge's chandelier: she drops off the ceiling to pass it
+    bridge: level === 3,                                // carriage 3: behind her is no longer safe
+    aisleX: level === 3 ? (z, x) => c3.aisleX(z, x) : null,
+    fixTarget: level === 3 ? v => c3.fixTarget(v) : null,   // she takes to the ceiling: 1 in 5 chases, 1 in 2 on the run for the green door
     bayStand: level === 1,                              // carriage 1: sometimes she stands between the seats
     // carriage 2 only: now and then she breaks into a light jog, seen you or not (more often as time runs out)
     jogRate: level === 2 && !state.desperate ? (1 + (1 - Math.max(0, state.c2time) / TUNE.c2.time)) / 90 : 0,
@@ -1388,6 +1781,9 @@ function tick(dt, t) {
   train.chase = state.stage === 'hunted' && creature.state === 'hunt';   // the lights strobe while she chases you
   const ambBase = level === 2 ? 0.05 : 0.25;                               // and in the dark moments, the whole carriage goes dark
   ambient.intensity = !train.chase ? ambBase : train.blackout > 0 ? ambBase * 0.06 : train.chaseOn ? ambBase : ambBase * 0.35;
+  const nd = state.noteDark || 0;                                          // one of her notes put your light out
+  if (nd) ambient.intensity *= 1 - 0.92 * nd;
+  scene.environmentIntensity = 0.12 * (1 - 0.85 * nd);
   sfx.update(dt, { attention: state.att, exhausted: state.exhausted, near: creature.state === 'outside' ? 99 : creatureDist(),
                    door: atMyDoor ? (creature.state === 'force' ? 2 : 1) : 0,
                    panelDist: state.obj || level !== 1 ? 99 : Math.hypot(p.x - panelModel.position.x, p.z - panelModel.position.z) });
@@ -1398,11 +1794,23 @@ function deathSequence(dt) {
   state.deathT += dt;
   const t = state.deathT, kind = state.scare;
   const fwd = new THREE.Vector3(-Math.sin(state.yaw0), 0, -Math.cos(state.yaw0));
+  const turn = Math.atan2(Math.sin(state.yaw0 - (state.yawStart ?? state.yaw0)), Math.cos(state.yaw0 - (state.yawStart ?? state.yaw0)));
   let yaw = state.yaw0, pitch = 0, roll = 0;
+  if (kind !== 'behind') yaw = state.yawStart + turn * smooth(seg(t, 0, 0.1));   // a snap of the head towards her
   if (kind === 'behind') {
-    yaw = state.yaw0 + Math.PI * smooth(seg(t, 0.12, 0.3));
+    yaw = state.yawStart + turn * smooth(seg(t, 0.12, 0.3));
     creature.root.visible = t >= 0.2;                     // only there once you've turned
     if (t >= 0.28) scareHit();
+  } else if (kind === 'piano') {                         // yanked backwards towards her, down onto the floor; she's over you
+    const k = smooth(seg(t, 0, 0.42)), back = new THREE.Vector3(Math.sin(state.yaw0), 0, Math.cos(state.yaw0));   // from her, towards you... reversed below
+    camera.position.copy(state.eye0).addScaledVector(fwd, 0.55 * k); camera.position.y = state.eye0.y + (0.32 - state.eye0.y) * k;
+    pitch = 1.05 * k; roll = -0.3 * k;
+    if (t >= 0.3) { const up = fwd.clone().multiplyScalar(Math.cos(1.05)).add(new THREE.Vector3(0, Math.sin(1.05), 0)); creature.placeFace(camera.position, up, 0.55, 0.05); }
+    if (t >= 0.42) scareHit();
+  } else if (kind === 'table') {                         // the cloth lifts at the end she's at... and she comes in under it, at you
+    const k = smooth(seg(t, 0.12, 0.36));                                // she rushes in under the cloth, straight at your face
+    creature.placeFace(camera.position, fwd, Math.max(0.28, (state.herDist - 0.3) * (1 - k) + 0.28 * k), -0.1);
+    pitch = -0.02; if (t >= 0.36) { scareHit(); camera.position.x += (Math.random() - 0.5) * 0.03; camera.position.y += (Math.random() - 0.5) * 0.02; }
   } else if (kind === 'loom') {
     const k = smooth(seg(t, 0, 0.2));
     camera.position.y = state.eye0.y + (0.4 - state.eye0.y) * k;
@@ -1454,20 +1862,21 @@ function deathSequence(dt) {
     }
   }
   const h = state.scareHit ? t - state.scareHit : -1;    // time since the hit
-  const shake = h >= 0 && h < 0.7 ? 0.045 * (1 - h / 0.9) : 0;
+  const shake = h >= 0 && h < 1.7 ? 0.05 * (1 - h / 1.9) : 0;
   camera.rotation.set(pitch + (Math.random() - 0.5) * shake, yaw + (Math.random() - 0.5) * shake, roll + (Math.random() - 0.5) * shake * 1.5, 'YXZ');
   $('#scareFlash').style.opacity = h >= 0 ? Math.max(0, 1 - h / 0.12) : 0;
-  $('#redfilter').style.opacity = h >= 0 && h < 0.7 ? Math.min(0.55, Math.max(0, h - 0.3) * 1.4) : 0;
+  $('#redfilter').style.opacity = 0;                      // (black and white now, no red wash)
   creature.update(dt, {});
   if (kind === 'neck' && state.neckS) creature.setNeck(state.neckS);    // the animation must not undo the stretch
-  if (h >= 0.7 && !state.scareCut) {                     // hard cut to black
+  if (h >= 1.5 && !state.scareCut) {                     // hold on her, drained of colour... then everything fades to black
     state.scareCut = true;
-    const f = $('#fade'); f.style.transition = 'none'; f.style.opacity = 1;
-    creature.root.visible = false;
+    const f = $('#fade'); f.style.transition = 'opacity 1.3s ease-in'; f.style.opacity = 1;
   }
-  if (h >= 1.35 && !state.over) {
+  if (h >= 2.9 && creature.root.visible) creature.root.visible = false;
+  if (h >= 3.4 && !state.over) {                         // a moment of black and silence, then GAME OVER fades in on the black
+    renderer.domElement.style.filter = '';
     showGameOver();
-    const f = $('#fade'); f.style.opacity = 0; setTimeout(() => { f.style.transition = ''; }, 50);
+    const f = $('#fade'); setTimeout(() => { f.style.transition = 'none'; f.style.opacity = 0; setTimeout(() => { f.style.transition = ''; }, 50); }, 60);
   }
 }
 
@@ -1475,11 +1884,13 @@ function deathSequence(dt) {
 const STAGE_COL = { calm: '#46dd83', uneasy: '#f3cb4d', stalked: '#ff8a3a', hunted: '#ff3b3b' };
 function hud(t) {
   // carriage 2, crouched off the aisle: the objective line becomes a plain warning about the risk
-  const obj = $('#objective'), covered = level === 2 && !state.hiding && !state.desperate && state.sneaking && Math.abs(camera.position.x) > 0.5;
+  const obj = $('#objective'), covered = (level === 2 || level === 3) && !state.hiding && !state.desperate && ((state.sneaking && Math.abs(camera.position.x) > 0.5) || state.under);
   if (covered) {
-    const booth = c2.coverAt(camera.position) === 'booth';
-    const note = booth ? 'HIDING IN A BOOTH<div class="small">She sometimes checks booths, but she could get you. A washroom is safer.</div>'
-                       : 'IN COVER<div class="small">She sometimes checks hiding spots like this, but she could get you. A washroom is safer.</div>';
+    const where = state.under ? 'table' : level === 3 ? c3.coverAt(camera.position) : c2.coverAt(camera.position);
+    const note = where === 'table' ? 'UNDER THE TABLE<div class="small">She can\'t see you. The longer she stays in this car, the likelier she looks underneath.</div>'
+               : where === 'booth' ? 'HIDING IN A BOOTH<div class="small">She sometimes checks booths, but she could get you. A washroom is safer.</div>'
+               : where === 'bar' ? 'BEHIND THE BAR<div class="small">She sometimes checks behind it, but she could get you. A washroom is safer.</div>'
+                                 : 'IN COVER<div class="small">She sometimes checks hiding spots like this, but she could get you. A washroom is safer.</div>';
     if (obj.innerHTML !== note) { if (!state.coverNote) state.objBackup = obj.innerHTML; else if (obj.innerHTML !== state.coverNote) state.objBackup = obj.innerHTML; obj.innerHTML = note; }
     state.coverNote = note;
   } else if (state.coverNote) {
@@ -1506,12 +1917,13 @@ function hud(t) {
     $('#wctimer').style.color = sec <= 3 ? '#ff4e4e' : sec <= 10 ? '#f3cb4d' : '#e8eff4';
     $('#wctimer').style.transform = `translateX(-50%) scale(${sec <= 3 ? 1 + 0.25 * (state.wcTimer % 1) : 1})`;
   }
-  const showC2 = (level === 2 && !c2.solved && state.breach <= 0) || (level === 1 && !state.obj);
+  const showC2 = (level === 2 && !c2.solved && state.breach <= 0) || (level === 1 && !state.obj) || (level === 3 && !c3.pulled && state.breach <= 0);
   $('#c2timer').classList.toggle('hidden', !showC2);
   if (showC2) {
-    const T = Math.ceil(level === 1 ? state.c1time : state.c2time), m = Math.floor(T / 60), sec = String(T % 60).padStart(2, '0');
-    const out = level === 1 ? T <= 0 : state.critical;
-    $('#c2timer').innerHTML = out ? `<span>CARRIAGE ${level}</span>${level === 1 ? 'OUT OF TIME' : 'CRITICAL'}` : `<span>CARRIAGE ${level} — REMAINING</span>${m}:${sec}`;
+    const T = Math.ceil(level === 1 ? state.c1time : level === 3 ? (c3.solved ? state.c3lever : state.c3time) : state.c2time), m = Math.floor(T / 60), sec = String(T % 60).padStart(2, '0');
+    const out = level === 2 ? state.critical : T <= 0;
+    const label = level === 3 ? (c3.solved ? 'FIND THE LEVER' : 'THE TUNE') : `CARRIAGE ${level}`;
+    $('#c2timer').innerHTML = out ? `<span>${label}</span>${level === 2 ? 'CRITICAL' : 'OUT OF TIME'}` : `<span>${label} — REMAINING</span>${m}:${sec}`;
     $('#c2timer').style.color = out || T <= 60 ? '#ff4e4e' : T <= 180 ? '#f3cb4d' : '#e8eff4';
   }
   $('#stance').classList.toggle('hidden', !(state.sneaking && !state.hiding));
@@ -1524,6 +1936,816 @@ function hud(t) {
   $('#stamLabel').textContent = state.exhausted ? 'STAMINA — EXHAUSTED' : 'STAMINA';
   const pulse = state.stage === 'hunted' ? 0.35 + 0.25 * Math.sin(t * 8) : state.stage === 'stalked' ? 0.15 : 0;
   $('#vignette').style.background = `radial-gradient(ellipse at center,transparent 35%,rgba(${Math.round(120 * pulse / 0.6)},0,0,${0.7 + pulse * 0.4}) 100%)`;
+}
+
+
+// ====================================================================== carriage 3: the lounge
+// ---- carriage 3: the lounge rearranges itself when you're not looking; and, rarely, Hale at the piano
+const alfred = new Alfred(scene);   // a yellow note from a passenger before you: one washroom per carriage
+const haunt = new Haunt({
+  camera, get c3() { return c3; }, haleBody: () => haleBody,
+  lastWc: () => state.hiding || state.lastWc || null,
+  holding: () => !!state.holding || !!state.cutscene,
+  pianoBusy: () => state.pianoMode || !!c3.haleAway || herNotes.active,
+  herBusy: () => herNotes.active || herNotes.watching || creature.state === 'hunt',
+  keyMoving: k => state.keyAnim?.[k] > 0,
+  paused: () => !state.playing || state.over || state.dying || !!state.cutscene || level !== 3,
+  late: () => c3.solved || c3.progress >= 6 || state.c3time < 480,
+  slip: () => sfx.piano(0, 0.25, -0.4, -30),
+  haleMoved: away => {                                      // his spot on the floor is free while he's at the piano
+    c3.haleAway = away;
+    const C = c3.extraColliders.find(c => c.hale);
+    if (C) { if (away) { C.was = { ...C }; C.minX = C.maxX = 99; } else if (C.was) { C.minX = C.was.minX; C.maxX = C.was.maxX; } }
+  },
+});
+
+const c3World = { scene, train, creature, sfx, c3, playerCam: camera, piano: (k, v) => sfx.piano(k, v), others: [],
+                  doorZ: () => train.frontDoor()?.pos.z ?? -36.75, hideDoor: h => { redGlow.visible = !h; redHidden = h; } };
+const liftScene = new LiftScene(c3World), flipScene = new FlipScene(c3World), songScene = new SongScene(c3World), leverReveal = new LeverReveal(c3World), decoupleScene = new DecoupleScene(c3World);
+
+function c3Objective() {
+  const f = c3.found, o = $('#objective');
+  let h;
+  if (c3.pulled) h = 'THE COUPLING IS GIVING WAY — SHE KNOWS WHERE YOU ARE<div class="small">She\'s coming for you, whatever you do. Run for the green door at the front · hiding only buys you time</div>';
+  else if (c3.solved) h = 'FIND THE LEVER<div class="small">Listen for its hum — there\'s no light. Stand still to hear it. Q to pull it.</div>';
+  else if (!c3.allNotes()) {                             // (the suitcase only tells you where the music box is: not needed once you have all 10)
+    // the four things, found in any order: say how many, and what's still out there (and what you can already play)
+    // kept short: the details (where each one is, which notes) are on the TAB checklist
+    const skipCase = f.box && !f.case, total = skipCase ? 3 : 4;   // found the box without the suitcase: it isn't needed
+    const n = [f.note, f.case, f.box, f.book].filter(Boolean).length, left = [];
+    if (!f.note) left.push(['who was playing the piano', 'the middle car']);
+    if (!f.case && !skipCase) left.push([f.note ? "Hale's suitcase" : 'a suitcase', 'a seat, a table or a luggage rack']);
+    if (!f.box) left.push(['the music box', f.case ? c3.musicWhere() : null]);
+    if (!f.book) left.push(['the songbook', 'the library, front car']);
+    const known = c3.knownTune(), run = known.indexOf('?') < 0 ? 10 : known.indexOf('?');
+    const play = run > c3.progress ? ` · Play notes 1–${run}` : '';
+    const what = left.length === 1 ? `Find ${left[0][0]}${left[0][1] ? ` (${left[0][1]})` : ''}` : `Find: ${left.map(l => l[0]).join(', ')}`;
+    h = `THE TUNE · ${n}/${total} found<div class="small">${what}${play} · TAB: checklist</div>`;
+  }
+  else h = `PLAY THE TUNE<div class="small">${c3.progress}/10 notes · every note brings her, faster each time · TAB: the tune</div>`;
+  if (state.coverNote) state.objBackup = h; else o.innerHTML = h;
+}
+function c3Hint() {
+  const f = c3.found;
+  if (c3.pulled) return 'RUN — the green door at the front!';
+  if (c3.solved) return 'Listen for the lever\'s hum · Q to pull it';
+  if (!f.note) return 'Who was playing the piano? · TAB: Hale\'s pages';
+  if (!f.case && !f.box) return "Find Hale's suitcase: a seat, a table or a luggage rack · TAB: Hale's pages";
+  return 'Every note brings her: play, listen for her, run · TAB: the tune';
+}
+function c3Prompt(n) {
+  const f = c3.found;
+  switch (n.kind) {
+    case 'hale': return !c3.flipped ? 'E — turn him over' : 'Charles Hale · E — read his note again';
+    case 'case': return f.case ? "E — read Hale's pages again" : "Hale's suitcase · E — open it (the latches are loud)";
+    case 'box': return f.box ? 'E — wind the music box again' : 'A music box · E — open it';
+    case 'book': return f.book ? 'E — read the songbook again' : 'A songbook, one page folded down · E — read it';
+    case 'piano': return !f.note ? "The piano · the first notes are on Hale's body" : c3.lock > 0 ? `She heard it. Hide first — ${Math.ceil(c3.lock)} s` : 'E — sit at the piano';
+    case 'drawer': {
+      const mine = c3.drawers.filter(d => d.desk === n.s.desk), done = mine.filter(d => d.read).length;
+      const tally = `(${done}/${mine.length} of this desk read)`;
+      if (n.s.opened) return state.flash ? `E — look again ${tally}` : `Too dark to read — F for your flashlight ${tally}`;
+      return `${n.s.label} ${tally} · hold E — ease it open quietly (tap = yank it, loud)`;
+    }
+    case 'painting': return state.flash ? 'E — look at the painting' : 'A painting · too dark to make out — F for your flashlight';
+    case 'table': return 'E — crawl under the table';
+    case 'lever': return !c3.solved ? "A lever on the wall. It won't move. Not yet." : c3.pulled ? '' : 'Q — PULL THE UNCOUPLING LEVER';
+  }
+  return '';
+}
+/** She's going to look under the table: first she stops and turns to it (3 s), then walks to the end nearer her. */
+function startTableCheck() {
+  const T = c3.table, e = Math.sign(creature.pos.z - T.z) || 1;            // the end nearer her
+  state.tableCheck = { e, wait: 3.0 };
+  creature.state = 'wander'; creature.target = null;
+}
+function tableCheckSay() {
+  if (state.tableCheck) return "SHE'S COMING TO LOOK UNDER THE TABLE · E — crawl out the far end";
+  return 'Under the table · E — crawl out (the way you are facing)';
+}
+function c3Noise(amount) {
+  const prox = THREE.MathUtils.clamp(1.7 - creatureDist() / 22, 0.35, 1.7);
+  if (creature.state !== 'outside') state.att = Math.min(99, state.att + amount * prox * state.esc);
+  if (prox > 0.9) { state.lastNoiseZ = camera.position.z; state.lastKnown = camera.position.clone(); state.perceiveT = 0; }
+}
+function showHand(title, html) {
+  state.docOpen = true;
+  const d = $('#doc'); d.classList.add('hand');
+  d.innerHTML = `<h3>${title}</h3><div class="hw"></div><div class="small">E — put it away · TAB — Hale's pages</div>`;
+  d.querySelector('.hw').innerHTML = html.replace(/\n/g, '<br/>');
+  d.classList.remove('hidden');
+}
+function c3Interact(n) {
+  if (!n) return;
+  const f = c3.found;
+  if (n.kind === 'hale') {
+    if (c3.flipped) {                                            // already turned over: (take and) read the note in his pocket
+      if (!f.note) { f.note = true; c3.noteTaken = true; if (haleBody?.note) haleBody.note.visible = false; c3.haleNote.visible = false; sfx.paper(); c3Objective(); }
+      showHand("Hale's note", c3.pocketNote()); readFreeze([["Hale's note"]], 'NOTE'); return;
+    }
+    if (haleBody) return playSwitchCutscene(startHolding, liftScene, '', 'ltSeenLift');   // kneel, turn him over, sit him up
+    return playSwitchCutscene(() => {
+      c3.noteTaken = true; c3.haleNote.visible = false; f.note = true;
+      showHand("A note in his shirt pocket", c3.pocketNote()); readFreeze([["Hale's note"]], 'NOTE'); c3Objective();
+    }, flipScene, '', 'ltSeenFlip');
+  }
+  if (n.kind === 'case') {
+    if (!f.case) {
+      f.case = true; if (c3.caseLid) c3.caseLid.rotation.z = 1.5;
+      sfx.click(); sfx.click(); sfx.burst({ freq: 1800, q: 5, type: 'bandpass', gain: 0.6, dur: 0.06 }); sfx.burst({ freq: 1600, q: 5, type: 'bandpass', gain: 0.6, dur: 0.06, delay: 0.18 });
+      c3Noise(18); c3Objective();
+      if (creature.state !== 'outside' && creature.state !== 'hunt') {    // the latches crack loud: she comes to look, quickly
+        const spot = camera.position.clone().setY(0);
+        if (!creature.searchAt(spot, true)) { state.lastNoiseZ = spot.z; state.lastKnown = spot; state.perceiveT = 0; }
+        state.att = Math.max(state.att, 60);
+        note('The latches cracked loud. She heard it.');
+      }
+    }
+    const pages = c3.casePages();
+    showPages("HALE'S SUITCASE", pages);
+    readFreeze(pages);
+    return;
+  }
+  if (n.kind === 'box') {
+    if (c3.musicLid) c3.musicLid.rotation.z = 1.2;
+    sfx.musicBox([5, 4]); c3Noise(4);
+    {                                                                    // the tune carries the whole carriage: she comes (walking) to look, and sees it through
+      const spot = camera.position.clone().setY(0);
+      if (creature.state === 'search' && creature.search) { creature.search.spot.copy(spot); creature.search.phase = 'go'; creature.search.t = 0; }
+      else if (creature.state === 'outside' || creature.busy()) state.pianoPending = { spot, jog: false };   // as soon as she can
+      else if (creature.state !== 'hunt') {
+        if (['investigate', 'stalk'].includes(creature.state)) { creature.state = 'wander'; creature.target = null; }
+        if (!creature.searchAt(spot, false)) { state.att = Math.max(state.att, 45); state.lastNoiseZ = spot.z; state.lastKnown = spot; state.perceiveT = 0; }
+      }
+      state.att = Math.max(state.att, 30);
+      note('The tune carries. She heard it.');
+    }
+    if (!f.box) { f.box = true; c3Objective(); }
+    return showHand('The music box', c3.musicBoxText());
+  }
+  if (n.kind === 'book') { if (!f.book) { f.book = true; c3Objective(); } sfx.click(); return showHand('The songbook', c3.songbookText()); }
+  if (n.kind === 'piano') {
+    if (!f.note) return note("You don't know the first notes yet. Hale had them on him: turn him over (find his body in the lounge).");
+    if (c3.lock > 0) return note('Not now. She heard that. Hide until she\'s gone.');
+    return openPiano();
+  }
+  if (n.kind === 'drawer') {
+    if (!n.s.opened) { state.ease = { s: n.s, t: 0, c3: true }; return; }   // hold E = ease it open quietly, tap = yank it
+    return readC3Drawer(n.s);
+  }
+  if (n.kind === 'painting') {
+    if (!state.flash) return note('Too dark to make it out — press F for your flashlight');
+    const P = n.P, T = { lounge: ['The Lounge Car', 'Oil on canvas. This lounge, painted from the door you came in by: the piano, the long table, the chandelier. There is nobody in it.'],
+      fruit: ['Still life', 'A bowl of fruit. Some of it has started to go.'], sea: ['A storm at sea', 'A small boat, far from shore, heading into it.'],
+      sea2: ['Calm water', 'The same small boat, the sea flat and grey. No one on board.'], founder: ['The Founder', 'A stern old man in a railway company uniform. NORTHLINE in brass along the frame.'],
+      farm: ['Country scene', 'A farmhouse, three cows, a field in daylight.'], portrait2: ['Portrait of a lady', 'Dark hair, a lavender dress. The varnish has gone dark over her face.'] }[P.kind];
+    return showDoc(T[0], T[1]);
+  }
+  if (n.kind === 'table') return enterTable(n.end);
+  if (n.kind === 'lever') { if (!c3.solved) note("It won't move. Not yet."); }
+}
+function showPages(title, pages) {
+  state.docOpen = true;
+  const d = $('#doc'); d.classList.add('hand');
+  d.innerHTML = `<h3>${title}</h3><div class="pages">${pages.map(([h, t]) => `<div class="pg"><b>${h}</b><div class="hw">${t.replace(/\n/g, '<br/>')}</div></div>`).join('')}</div><div class="small">E — put it away · TAB — Hale's pages</div>`;
+  d.classList.remove('hidden');
+}
+function toggleJournal() {
+  const nb = $('#notebook');
+  if (!nb.classList.contains('hidden')) return nb.classList.add('hidden');
+  const f = c3.found, cards = [];
+  const tune = c3.knownTune().map((n, i) => `<span class="${i < c3.progress ? 'done' : ''}">${n}</span>`).join(' ');
+  // the checklist: each thing still to find is a line to tick off; once found, its pages take its place
+  const todo = (what, where) => cards.push(['☐ ' + what, where, 'todo']);
+  if (f.note) cards.push(["Hale's note", c3.pocketNote()]); else todo('Who was playing the piano?', 'Someone was here before you. Start in the Lounge, the middle car. (Notes 1–6.)');
+  if (f.case) for (const pg of c3.casePages()) cards.push(pg); else if (!f.box) todo(f.note ? "Hale's suitcase" : 'A suitcase someone left', 'On a seat, a table or a luggage rack. Its pages say where the music box is.');
+  if (f.box) cards.push(['The music box', c3.musicBoxText()]); else todo('The music box', (f.case ? `It's ${c3.musicWhere()}.` : 'Somewhere in the carriage: the suitcase tells you where.') + ' (Notes 7–8.)');
+  if (f.book) cards.push(['The songbook', c3.songbookText()]); else todo('The songbook', 'In a writing-desk drawer in the library, the front car. (Notes 9–10.)');
+  if (alfred.seen) cards.push(['A yellow note (washroom door)', alfred.text()]);
+  nb.innerHTML = `<h3>HALE'S PAGES</h3><div class="tune">THE TUNE &nbsp; ${tune} <i>(${c3.progress}/10 played)</i></div>` +
+    (cards.length ? '<div class="cards hand">' + cards.map(([h, t, k]) => `<div class="pg${k ? ' ' + k : ''}"><b>${h}</b><div class="hw">${t.replace(/\n/g, '<br/>')}</div></div>`).join('') + '</div>'
+                  : '<p>Nothing yet. Somebody was playing the piano in the Lounge, the middle car.</p>') + '<div class="small">TAB — close</div>';
+  nb.classList.remove('hidden');
+}
+
+// ---- the piano
+function openPiano() {
+  state.unknownSaid = false;
+  state.pianoMode = true; state.pianoSel = state.pianoSel ?? 2;
+  camera.position.set(-0.2, TUNE.eye - 0.25, c3.pianoPos.z); state.yaw = Math.PI / 2; state.pitch = -0.35;
+  drawPiano(); $('#pianoUI').classList.remove('hidden');
+}
+function closePiano() { state.pianoMode = false; $('#pianoUI').classList.add('hidden'); state.pitch = 0; }
+function pianoKey(code) {
+  if (['ArrowLeft', 'KeyA', 'Digit1'].includes(code)) { state.pianoSel = Math.max(0, state.pianoSel - 1); drawPiano(); return true; }
+  if (['ArrowRight', 'KeyD', 'Digit3'].includes(code)) { state.pianoSel = Math.min(12, state.pianoSel + 1); drawPiano(); return true; }
+  if (['Space', 'Enter', 'KeyQ', 'Digit2'].includes(code)) { playKey(state.pianoSel); return true; }
+  const n = { KeyZ: 0, KeyS: 1, KeyX: 2 }[code];
+  return n !== undefined && false;
+}
+function drawPiano() {
+  const sel = state.pianoSel, known = c3.knownTune();
+  const whites = [0, 2, 4, 5, 7, 9, 11, 12];
+  let keysH = '<div class="kb">';
+  whites.forEach((k, i) => { keysH += `<div class="w${k === sel ? ' sel' : ''}" style="left:${i * 46}px">${KEYS[k]}</div>`; });
+  BLACK.forEach(k => { const wi = whites.indexOf(k - 1); keysH += `<div class="b${k === sel ? ' sel' : ''}" style="left:${wi * 46 + 31}px">${KEYS[k]}</div>`; });
+  keysH += '</div>';
+  const tune = known.map((n, i) => `<span class="${i < c3.progress ? 'done' : i === c3.progress ? 'next' : ''}">${n}</span>${i % 2 ? '<b>|</b>' : ''}`).join('');
+  $('#pianoUI').innerHTML = `<h3>THE PIANO</h3>${keysH}<div class="tune">${tune}</div>` +
+    `<div class="small">${padMode ? '<b>D-pad ← →</b> choose a key · <b>Ⓧ</b> play it · <b>Ⓑ</b> step away' : '<b>← →</b> or <b>A D</b> choose a key · <b>SPACE</b> play it · <b>E</b> step away'} · every note brings her: the more in a row, the faster · if she reaches you here, it's over</div>`;
+}
+function playKey(k) {
+  if (c3.solved) return;
+  state.keyAnim = state.keyAnim || {}; state.keyAnim[k] = 0.22;
+  const want = MEL[c3.progress];
+  // every note carries: the more you play in a row, the faster she comes. Wrong notes are louder (and cost you 2 notes).
+  const now = clock.elapsedTime;
+  if (now - (state.pianoLastT ?? -99) > 7) state.pianoStreak = 0;
+  (state.c3played = state.c3played || []).push({ k, wrong: k !== want });
+  // you can only play the tune as far as you know it: Hale's note 1–6, the music box 7–8, the songbook 9–10.
+  // past that, any key is just a note (loud, she hears it) and the tune doesn't move on, even if you remember it.
+  const f = c3.found, known = !f.note ? 0 : !f.box ? 6 : !f.book ? 8 : 10;
+  if (c3.progress >= known) {
+    sfx.piano(k, 0.8);
+    state.pianoStreak = (state.pianoStreak || 0) + 1;
+    if (!state.unknownSaid) { state.unknownSaid = true; note(known === 6 ? "You don't know what comes after note 6. The music box has the next two." : "You don't know the last two notes. They're in the songbook."); }
+    pianoHeard(state.pianoStreak);
+    if (state.pianoMode) drawPiano();
+    return;
+  }
+  state.pianoLastT = now;
+  // (for her notes: where you keep breaking off to hide, and the notes you get wrong)
+  if (k === want) {
+    if (c3.progress > 0 && now - (state.c3okT ?? now) > 6) { const B = state.c3breaks ||= {}; B[c3.progress] = (B[c3.progress] || 0) + 1; }
+    state.c3okT = now;
+  } else (state.c3wrong ||= []).push({ idx: c3.progress, got: k, want });
+  if (k === want) {
+    sfx.piano(k, 0.8);
+    c3.progress++;
+    state.pianoStreak = (state.pianoStreak || 0) + 1;
+  } else {
+    sfx.sourNote(k);
+    const lost = Math.min(2, c3.progress);
+    c3.progress -= lost;
+    state.pianoStreak = (state.pianoStreak || 0) + 2;
+    note(`A wrong note — loud.${lost ? ' Back to note ' + (c3.progress + 1) + '.' : ''}`);
+  }
+  pianoHeard(state.pianoStreak);
+  c3Objective();
+  if (c3.progress >= 10) return tuneDone();
+  if (state.pianoMode) drawPiano();
+}
+/** She hears the piano: the first notes bring her to look (walking, then jogging); keep going and she charges. */
+function pianoHeard(streak) {
+  const spot = new THREE.Vector3(-0.2, 0, c3.pianoPos.z);
+  c3Noise(TUNE.c3.noteNoise);
+  if (creature.state === 'hunt') return;
+  if (creature.state === 'outside' || creature.busy()) {          // she isn't in yet (or is busy): she comes to the piano as soon as she can
+    if (state.pianoPending || Math.random() < (streak >= 2 ? 0.85 : 0.7)) state.pianoPending = { spot, jog: streak >= 2 || !!state.pianoPending?.jog };
+    if (streak < 4) return;
+  }
+  if (streak >= 4) {                                            // too much: she knows exactly where you are
+    state.att = 100; state.lastKnown = camera.position.clone(); state.lastNoiseZ = camera.position.z; state.perceiveT = 0;
+    if (!creature.busy()) creature.notice(0.3);
+    return;
+  }
+  const jog = streak >= 2;
+  if (creature.state === 'search' && creature.search) {        // already coming: straight to the piano, and faster
+    creature.search.spot.copy(spot); creature.search.phase = 'go'; creature.search.jog = creature.search.jog || jog; creature.search.t = 0;
+  } else if (Math.random() > (jog ? 0.85 : 0.7)) {
+    state.att = Math.max(state.att, 20 + 10 * streak);            // this time she doesn't come (not every time: you can't count on it either way)
+  } else {
+    // she commits to it: a real search of the piano (not just following your attention, which drains away while you hide)
+    if (['investigate', 'stalk'].includes(creature.state)) { creature.state = 'wander'; creature.target = null; }
+    if (!creature.searchAt(spot, jog)) { state.att = Math.max(state.att, 40 + 10 * streak); state.lastNoiseZ = spot.z; state.lastKnown = spot.clone(); state.perceiveT = 0; }
+  }
+  state.att = Math.max(state.att, 25 + 12 * streak);
+}
+function tuneDone() {
+  c3.solved = true; closePiano();
+  state.c3lever = TUNE.c3.leverTime;
+  playSwitchCutscene(() => {
+    playSwitchCutscene(() => {                         // she knows something has changed: she prowls harder
+      state.esc += 0.15;
+      if (!creature.searchAt(new THREE.Vector3(-0.2, 0, c3.pianoPos.z), true)) state.att = Math.max(state.att, 45);
+      c3Objective(); note('Listen. Somewhere, the lever is humming.');
+    }, leverReveal, '', 'ltSeenLeverC3');
+  }, songScene, '', 'ltSeenSong');
+}
+function pullC3Lever() {
+  if (!c3.solved) return note("It won't move. Not yet.");
+  if (c3.pulled) return;
+  c3.pulled = true; state.leverAnim = 0;
+  sfx.lever(); sfx.clank(); sfx.leverHum(0);
+  state.obj = 1; state.desperate = true; state.att = 100;
+  state.lastNoiseZ = camera.position.z; state.lastKnown = camera.position.clone(); state.perceiveT = 0;
+  setExitDoor(true); train.flare?.(0.6); state.shake2 = 1.2;
+  creature.stun(1.4);
+  if (!sfx.scream(true, 1, panOf(creature.pos), 0.45)) sfx.growl(Math.min(creatureDist(), 18), panOf(creature.pos));   // she screams: she knows
+  c3Objective();
+  const al = $('#alert'); al.innerHTML = 'SHE KNOWS WHERE YOU ARE<div class="small">She\'ll chase you no matter what. Get to the green door.</div>';   // (like carriage 1's override)
+  al.classList.remove('show'); void al.offsetWidth; al.classList.add('show');
+}
+function chandelierDrop() {
+  if (!c3.dropChandelier()) return;
+  const at = c3.chandPos, p = panOf(at);
+  sfx.scream(true, 1.15, panOf(creature.root.position));                       // she screams, and it comes down
+  sfx.burst({ freq: 900, q: 6, type: 'bandpass', gain: 0.4, dur: 0.25 });        // the chain snapping
+  c3.onImpact = () => {
+    sfx.clank(); sfx.burst({ freq: 60, gain: 2.0, dur: 0.8 }); sfx.burst({ freq: 3200, q: 0.8, type: 'bandpass', gain: 0.9, dur: 0.6 });
+    for (let i = 0; i < 6; i++) setTimeout(() => sfx.bulbBurst(p + (Math.random() - 0.5) * 0.4, 0.5 + Math.random() * 0.5), i * 70 + Math.random() * 60);
+    state.shake2 = Math.max(state.shake2 || 0, 0.9); if (padMode) pad.rumble(500, 0.9, 0.9);
+    if (Math.abs(creature.root.position.z - at.z) < 3.2) creature.stun(1.1);      // she has to get round it
+    for (const L of train.lamps) if (Math.abs(L.pos.z - at.z) < 4 && L.mode === 'on') { L.mode = 'faulty'; (c3.dropLamps ||= []).push(L); }
+  };
+}
+function playDecouple() {
+  closeDoc(); $('#notebook').classList.add('hidden');
+  creature.state = 'lunge';
+  playSwitchCutscene(() => endOfDemo(), decoupleScene, '', 'ltSeenDecouple');
+}
+
+
+// ---- holding Hale up after the lift: look around, take the note, lay him down (or just move: you let go)
+function startHolding() {
+  state.holding = true; state.layT = null;
+  const d = camera.getWorldDirection(_v);
+  state.yaw = Math.atan2(-d.x, -d.z); state.pitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)); state.holdY = camera.position.y;
+  for (const k in keys) keys[k] = false;
+  if (!c3.noteTaken) holdInteract();                    // sat up: you take the note from his pocket and read it straight away
+}
+function holdInteract() {
+  if (state.layT != null) return;
+  if (!c3.noteTaken) {
+    c3.noteTaken = true; c3.found.note = true; c3.flipped = true; haleBody.note.visible = false; c3.haleNote.visible = false;
+    sfx.paper();
+    showHand('A note in his shirt pocket', c3.pocketNote()); readFreeze([["Hale's note"]], 'NOTE'); c3Objective();
+    return;
+  }
+  layDown();
+}
+/** Step out of anything you've ended up inside (e.g. standing up after kneeling over Hale): the nearest free spot. */
+function unstick() {
+  const p = camera.position;
+  p.y = TUNE.eye;
+  if (!train.blocked(p.x, p.z, TUNE.radius)) return;
+  for (let r = 0.1; r < 2.5; r += 0.1) for (let a = 0; a < 16; a++) {
+    const x = THREE.MathUtils.clamp(p.x + r * Math.cos(a * Math.PI / 8), -X_LIM, X_LIM), z = p.z + r * Math.sin(a * Math.PI / 8);
+    if (!train.blocked(x, z, TUNE.radius)) { p.x = x; p.z = z; return; }
+  }
+}
+function layDown() { state.layT = 0; c3.flipped = true; sfx.cloth(0.8); }
+function updateHolding(dt, t) {
+  if (!haleBody) return;
+  const H = haleBody;
+  if (state.layT != null) {                                         // easing him back down onto the floor
+    state.layT = Math.min(1, state.layT + dt / 0.9);
+    H.setPose(0, 1 - state.layT);
+    if (state.layT >= 1) {
+      state.holding = false; state.layT = null; for (const a of H.arms) a.visible = false; H.update(dt);
+      unstick(); return;                                            // you were kneeling over him: stand up clear of him
+    }
+  }
+  H.update(dt);
+  camera.updateMatrixWorld();
+  H.setArms(camera, H.handTargets(camera, 'sit'), state.layT != null ? 1 - state.layT : 1, t);
+}
+
+// ---- under the dining table
+function enterTable(end) {
+  const T = c3.table;
+  // (if she's already on her way to look, she still comes: crawling back in now is a gamble)
+  // down on your knees at the end of the table, onto your hands, lift the cloth, and crawl in
+  const yawIn = end > 0 ? 0 : Math.PI;
+  state.tableAnim = { type: 'in', t: 0, end, from: camera.position.clone(), yaw0: state.yaw, pitch0: state.pitch, yaw1: yawIn,
+    // (already crouched: you don't bob back up first)
+    kneel: new THREE.Vector3(0, Math.min(0.78, camera.position.y), T.z + end * (T.hz + 0.42)), hands: new THREE.Vector3(0, 0.46, T.z + end * (T.hz + 0.22)),
+    inside: new THREE.Vector3(0, 0.3, T.z + end * (T.hz - 0.3)),
+    grab: creature.state === 'hunt' && creatureDist() < (state.desperate ? 3.0 : 2.4) };   // she's right on you: you don't make it under
+}
+function leaveTable() {
+  const T = c3.table, p = camera.position;
+  const f = -Math.cos(state.yaw);                         // the end you're facing (forward z)
+  let end = Math.abs(f) > 0.3 ? Math.sign(f) : Math.sign(p.z - T.z) || 1;
+  if (state.tableCheck) end = -state.tableCheck.e;                       // she's coming to one end: you go out the other
+  state.under = null;   // (if she was coming to look, she still comes: she finds nothing and wanders off)
+  if (state.memCheck?.key === 'table') state.memCheck = null;
+  haunt.cameOut();
+  // crawl out from under the cloth, then get up off your knees
+  state.tableAnim = { type: 'out', t: 0, end, from: camera.position.clone(), yaw0: state.yaw, pitch0: state.pitch, yaw1: end > 0 ? Math.PI : 0,
+    edge: new THREE.Vector3(p.x * 0.5, 0.36, T.z + end * (T.hz + 0.2)), kneel: new THREE.Vector3(0, 0.8, T.z + end * (T.hz + 0.4)),
+    stand: new THREE.Vector3(0, keys.KeyC ? TUNE.eye - 1.1 : TUNE.eye, T.z + end * (T.hz + 0.45)) };   // holding crouch: you come out low   // (held keys stay held: you can sprint straight off)
+  c3Noise(4);
+}
+/** The table animations (like the washroom door): about a second and a half, then you're under (or out). */
+function updateTableAnim(dt) {
+  const A = state.tableAnim; A.t += dt;
+  const t = A.t, s = k => k * k * (3 - 2 * k);
+  if (A.type === 'in') {
+    const a = s(seg(t, 0, 0.5)), b = s(seg(t, 0.5, 0.85)), c = s(seg(t, 0.85, 1.55));
+    camera.position.copy(A.from).lerp(A.kneel, a).lerp(A.hands, b).lerp(A.inside, c);
+    camera.position.y += Math.sin(seg(t, 0.85, 1.55) * Math.PI * 3) * 0.02 * (1 - c);      // a shuffle on your hands
+    state.yaw = lerpAngle(A.yaw0, A.yaw1, s(seg(t, 0, 0.45)));
+    state.pitch = A.pitch0 + (-0.45 - A.pitch0) * a + (0.2) * b + (0.17) * c;             // look down at the cloth, then ahead under it
+    state.roll = 0.05 * Math.sin(Math.PI * seg(t, 0.35, 0.9));
+    if (!A.k1 && t > 0.45) { A.k1 = true; sfx.burst({ freq: 110, gain: 0.35, dur: 0.18 }); }   // knees on the floor
+    if (!A.k2 && t > 0.8) { A.k2 = true; sfx.burst({ freq: 160, gain: 0.2, dur: 0.12 }); sfx.cloth(0.6); }   // hands down, the cloth lifts
+    if (A.grab && t > 0.5) { state.tableAnim = null; state.roll = 0; return catchPlayer('She caught you before you got under the table.'); }
+    if (t >= 1.55) { state.tableAnim = null; state.roll = 0; state.under = { end: A.end }; state.underT = 0; state.pitch = -0.08; }
+  } else {
+    const a = s(seg(t, 0, 0.55)), b = s(seg(t, 0.55, 0.85)), c = s(seg(t, 0.85, 1.45));
+    camera.position.copy(A.from).lerp(A.edge, a).lerp(A.kneel, b).lerp(A.stand, c);
+    state.yaw = lerpAngle(A.yaw0, A.yaw1, s(seg(t, 0.5, 1.2)));
+    state.pitch = A.pitch0 * (1 - c);
+    if (!A.k1 && t > 0.1) { A.k1 = true; sfx.cloth(0.6); }
+    if (!A.k2 && t > 0.9) { A.k2 = true; sfx.burst({ freq: 120, gain: 0.25, dur: 0.15 }); }
+    if (t >= 1.45) { state.tableAnim = null; state.roll = 0; if (keys.KeyC) state.crouch = level === 3 ? 1.1 : 0.35; }   // (still holding crouch: stay low)
+  }
+}
+
+// ---- carriage 3: she checks the places she found you before
+function updateMemory(dt, p) {
+  const free = () => creature.state !== 'outside' && !creature.busy() && creature.state !== 'hunt' && !herNotes.active && !herNotes.watching && !state.tableCheck && !state.cutscene;
+  // found you in cover (a booth, behind the bar, under the table): that's a place she'll remember
+  if (creature.state === 'notice' && state.memPrev !== 'notice') { const k = hideKey(); if (k && !k.startsWith('wc')) remember(k); }
+  state.memPrev = creature.state;
+  // you've gone back to a place she remembers: she comes to look, soon
+  if (!state.memCheck && !state.hiding && (state.under || state.sneaking)) {
+    const k = hideKey(), m = remembers(k);
+    if (m && state.memKey !== k) { state.memKey = k; if (Math.random() < Math.min(0.9, 0.5 + 0.2 * m)) state.memCheck = { key: k, t: 3 + Math.random() * 5 }; }
+  }
+  if (!state.under && !state.sneaking) state.memKey = null;
+  const M = state.memCheck;
+  if (M && (M.t -= dt) <= 0) {
+    if (hideKey() !== M.key) state.memCheck = null;                          // you've moved on
+    else if (free()) {
+      state.memCheck = null;
+      if (M.wc) { creature.goToDoor(M.wc, false); if (M.sus) creature.suspicious = true; }
+      else if (M.key === 'table') {
+        startTableCheck();
+      } else { creature.state = 'wander'; creature.target = new THREE.Vector3(Math.sign(p.x) * 0.95, 0, p.z); creature.pace = 1; creature.pause = 0; }
+    } else M.t = 1;                                                       // busy: as soon as she can
+  }
+  // and now and then, on her own, she goes back to one of them (knocking at an empty washroom, looking into a bay)
+  if (herMemory.size && (state.memPatrolT -= dt) <= 0) {
+    state.memPatrolT = 45 + Math.random() * 35;
+    if (free() && creature.state === 'wander') {
+      const all = [...herMemory.values()], m = all[Math.floor(Math.random() * all.length)];
+      if (m.wc) creature.goToDoor(m.wc, false);
+      else if (m.key === 'table') { const T = c3.table, e = Math.sign(creature.pos.z - T.z) || 1; creature.target = new THREE.Vector3(0, 0, T.z + e * (T.hz + 0.5)); creature.pace = 1; creature.pause = 0; }
+      else if (m.pos) { creature.target = m.pos.clone(); creature.pace = 1; creature.pause = 0; }
+    }
+  }
+}
+
+// ---- carriages 2 and 3: she cries (the Mourner). Never while wandering: at your washroom door, when she's lost you,
+// and over Hale's body. Rarer in carriage 2. (The crying is a real recording; a different sob each time.)
+// You never see her cry. She only sobs where you can't see her (you're in a washroom, round a corner, far off);
+// and if you look at her while she's crying, she stops. At once. (She knows you're there.)
+const _sf = new THREE.Frustum(), _sm = new THREE.Matrix4(), _ss = new THREE.Sphere(), _sh = new THREE.Vector3();
+function herSeen(d) {
+  if (state.hiding || !creature.root.visible || creature.state === 'outside' || d > 35) return false;
+  const her = creature.root.position;
+  camera.updateMatrixWorld(); _sm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); _sf.setFromProjectionMatrix(_sm);
+  if (state.under) return d < 7 && _sf.intersectsSphere(_ss.set(_sh.set(her.x, 0.25, her.z), 0.4));   // her feet, from under the cloth
+  if (!_sf.intersectsSphere(_ss.set(_sh.set(her.x, 1.1, her.z), 0.7))) return false;
+  return gazeClear(camera.position, _sh.set(her.x, 1.0, her.z)) || gazeClear(camera.position, _sh.set(her.x, 1.55, her.z));
+}
+function updateSobs(dt, d) {
+  if (state.sobLeft > 0) {                                                // crying where you can't see her... until you look
+    state.sobLeft -= dt;
+    if (herSeen(d)) { sfx.stopSobs(); state.sobLeft = 0; if (creature.pause > 0.5) creature.pause = 0.5; creature.look = 0; }
+  }
+  if (level < 2 || state.dying || state.over || state.cutscene) { state.sobPrev = creature.state; if (state.sobLeft > 0) { sfx.stopSobs(); state.sobLeft = 0; } return; }
+  const c3l = level === 3, st = creature.state, prev = state.sobPrev, her = creature.root.position;
+  const gain = () => Math.min(1, 1.3 / (1 + d / 4)), through = !!state.hiding;
+  // at your washroom door: once a visit, sometimes
+  const atMyDoor = state.hiding && creature.wc === state.hiding && ['rattle', 'linger'].includes(st) && !herNotes.active;
+  if (atMyDoor && !state.sobVisit) {
+    state.sobVisit = true;
+    if (Math.random() < (c3l ? 0.45 : 0.2)) { const dl = 1.2 + Math.random() * 1.5; state.sobLeft = dl + sfx.sobRec(st === 'linger' ? 'long' : 'short', herNotes.g.pan(state.hiding.doorPos), 1, dl, true); }
+  }
+  if (!['rattle', 'linger', 'toDoor', 'force'].includes(st)) state.sobVisit = false;
+  // she's lost you: she stops, and cries, before she goes on looking
+  if ((prev === 'hunt' || prev === 'search') && st === 'wander' && !herSeen(d) && Math.random() < (c3l ? 0.65 : 0.35)) {
+    creature.target = null; creature.pause = Math.max(creature.pause || 0, 3.8);
+    state.sobLeft = 0.3 + sfx.sobRec('long', herNotes.g.pan(her), gain(), 0.3, through);
+  }
+  // over Hale (carriage 3, rarely): she stops at his body and cries over him
+  if (c3l && st === 'wander' && !state.haleSobbed && !c3.haleAway && !state.holding && state.c3time < TUNE.c3.time - 45 && c3.halePos) {
+    const hd = Math.hypot(her.x - c3.halePos.x, her.z - c3.halePos.z);
+    if (hd < 2.3 && !herSeen(d)) {                                       // (in view: she walks on. She might come back to him later)
+      state.haleSobbed = true;                                         // (one roll a life)
+      if (Math.random() < 0.5) {
+        const hx = c3.halePos.x - her.x, hz = c3.halePos.z - her.z;
+        creature.target = null; creature.pause = 6.5; creature.look = 6; creature.lookYaw = Math.atan2(-hx, -hz);
+        sfx.sobRec('long', herNotes.g.pan(her), gain(), 0.4, through);
+        state.sobLeft = 3.2 + sfx.sobRec('long', herNotes.g.pan(her), gain() * 0.85, 3.2, through);
+      }
+    }
+  }
+  state.sobPrev = st;
+}
+
+// ---- carriages 2 and 3: don't look at her face. She can feel you looking.
+// Looking straight at her face from close by (within 8 m, nothing in the way) fills a hidden meter
+// (2 s far off, about 1.3 s up close); looking away drains it. A third: your heart pounds and the edges of the screen close in.
+// Half: she stops, and slowly turns her head towards you (your last chance). Full: she knows where you are.
+// Her feet under a washroom door, or from under the table, don't count.
+const GAZE = { range: 8, cos: 0.975, fill: 1 / 2.0, drain: 0.7, turn: 0.5 };
+const _gh = new THREE.Vector3(), _gf = new THREE.Vector3();
+let herHead = null;
+/** Is the line from your eye to her face clear? (against the furniture's collision boxes and their heights: no raycast) */
+function gazeClear(eye, head) {
+  const dx = head.x - eye.x, dy = head.y - eye.y, dz = head.z - eye.z, len = Math.hypot(dx, dz), n = Math.ceil(len / 0.08);
+  if (train.doors.some(dr => (dr.pos.z - eye.z) * (dr.pos.z - head.z) < 0 && Math.abs(eye.x) > 0.45)) return false;   // the bulkhead between cars
+  for (let i = 3; i < n - 4; i++) {                                     // (not right at your eye, nor the last 30 cm round her)
+    const k = i / n, x = eye.x + dx * k, y = eye.y + dy * k, z = eye.z + dz * k;
+    for (const c of train.colliders) {
+      if (x < c.minX || x > c.maxX || z < c.minZ || z > c.maxZ) continue;
+      if (y < (c.maxY ?? (c.table ? 0.78 : c.hale ? 0.45 : 0.95))) return false;   // (furniture without a height: about seat-back high)
+    }
+  }
+  return true;
+}
+function updateGaze(dt, d) {
+  const g = state.gaze || 0;
+  const can = (level === 2 || level === 3) && !state.hiding && !state.under && !state.desperate && !state.cutscene && !state.trans && !state.tableAnim &&
+    creature.root.visible && !['outside', 'lunge', 'hunt', 'notice', 'stunned'].includes(creature.state) && d < GAZE.range && !state.devGhost;
+  let looking = false;
+  if (can) {
+    herHead = herHead || creature.root.getObjectByName('head');
+    if (herHead) {
+      herHead.getWorldPosition(_gh); _gh.y += 0.08;                     // (the bone is at the jaw: aim at the face)
+      camera.getWorldDirection(_gf);
+      const to = _gh.clone().sub(camera.position), dist = to.length();
+      if (_gf.dot(to.divideScalar(dist)) > GAZE.cos) {
+        state.gazeLosT = (state.gazeLosT || 0) - dt;                    // (the sightline check is cheap, but only a few times a second)
+        if (state.gazeLosT <= 0) { state.gazeLos = gazeClear(camera.position, _gh); state.gazeLosT = 0.12; }
+        looking = state.gazeLos;
+      } else state.gazeLosT = 0;
+    }
+  }
+  const watchK = herNotes.watching ? 1.1 : 1;                          // sitting across from you, she feels it faster
+  state.gaze = looking ? Math.min(1, g + dt * GAZE.fill * watchK * (1 + 0.65 * (GAZE.range - d) / GAZE.range))
+                       : Math.max(0, g - dt * GAZE.drain);
+  if (!can && !herNotes.watching) state.gaze = Math.max(0, state.gaze - dt * 2);
+  // your heart: from half full
+  if (state.gaze > 0.35 && (state.gazeBeat = (state.gazeBeat || 0) - dt) <= 0) { sfx.soloBeat(0.25 + 0.6 * state.gaze); state.gazeBeat = 0.75 - 0.4 * state.gaze; state.gazePulse = 1; }
+  // she stops, and her head turns to you (only while she's walking about)
+  if (state.gaze > GAZE.turn && !state.gazeTurned && creature.state === 'wander') {
+    state.gazeTurned = true;
+    const p = camera.position, lx = p.x - creature.pos.x, lz = p.z - creature.pos.z;
+    creature.target = null; creature.pause = 2.5; creature.look = 2.2; creature.lookYaw = Math.atan2(-lx, -lz);
+  }
+  if (state.gaze < 0.4) state.gazeTurned = false;
+  // the first few times, a warning (one hint per carriage)
+  if (state.gaze > 0.3 && !state.gazeHint) {                          // every time: the red warning, with the sting
+    state.gazeHint = true;
+    sfx.sting(); sfx.growl(Math.min(creatureDist(), 18), panOf(creature.pos));
+    const al = $('#alert'); al.innerHTML = 'DON\'T LOOK AT HER FACE<div class="small">She can feel it. Look away.</div>';
+    al.classList.remove('show'); void al.offsetWidth; al.classList.add('show');
+  }
+  if (state.gaze < 0.05) state.gazeHint = false;                        // (looked away long enough: it can warn you again)
+  // full: she knows
+  if (state.gaze >= 1) {
+    state.gaze = 0.5; state.gazeTurned = false;
+    const p = camera.position;
+    if (herNotes.watching) herNotes.feltYou();
+    else { creature.notice(0.4); }
+    remember();
+    state.att = 100; state.lastNoiseZ = p.z; state.lastKnown = p.clone(); state.perceiveT = 0; sfx.sting();
+  }
+  // the look of it: while your heart pounds, red at the edges of the screen in time with each beat, and the colour drains
+  // out of everything (almost black and white, as if you're about to die). It only comes back once she has walked
+  // away: while she's still close, it lingers.
+  const want = THREE.MathUtils.smoothstep(state.gaze, 0.3, 0.95), herNear = creature.root.visible && creature.state !== 'outside' && d < GAZE.range;
+  state.gazeFx = want > (state.gazeFx || 0) ? want : Math.max(want, (state.gazeFx || 0) - dt * (herNear && !state.dying ? 0.08 : 0.5));
+  state.gazePulse = Math.max(0, (state.gazePulse || 0) - dt * 3.2);
+  // ... and the same when she's hunting you (every carriage): the colour drains as she comes for you (about 1.5 s),
+  // and only creeps back once she's lost you (3 or 4 s)
+  const chasing = !state.dying && !state.cutscene && (['notice', 'hunt', 'lunge'].includes(creature.state) || (creature.state === 'stunned' && (state.desperate || state.att >= 99)));
+  state.chaseFx = chasing ? Math.min(1, (state.chaseFx || 0) + dt / 1.5) : Math.max(0, (state.chaseFx || 0) - dt / (state.cutscene ? 0.4 : 3.5));
+  const ck = THREE.MathUtils.smoothstep(state.chaseFx, 0, 1), cPulse = 0.5 + 0.5 * Math.sin(performance.now() / 1000 * 2 * Math.PI * 1.4);
+  const k = Math.max(state.gazeFx, ck);
+  const vig = $('#gazeVig'); if (vig) vig.style.opacity = Math.max(state.gazeFx * (0.45 + 0.55 * state.gazePulse), ck * (0.35 + 0.4 * cPulse)).toFixed(3);
+  const grey = $('#gazeGrey');
+  if (grey) {
+    const on = k > 0.01; grey.style.display = on ? 'block' : 'none';
+    if (on) grey.style.backdropFilter = grey.style.webkitBackdropFilter = `saturate(${(1 - 0.92 * k).toFixed(3)}) contrast(${(1 + 0.12 * k).toFixed(3)})`;
+  }
+}
+
+// ---- every frame in carriage 3
+function updateC3(dt, t, moving) {
+  const p = camera.position, d = creature.state === 'outside' ? 99 : creatureDist();
+  if (c3.lock > 0) c3.lock = Math.max(0, c3.lock - dt * (d > 9 ? 1.6 : 1));
+  if (state.pianoPending && creature.state !== 'outside' && !creature.busy() && creature.state !== 'hunt') {   // she heard it from outside: now she comes
+    const P = state.pianoPending; state.pianoPending = null;
+    if (['investigate', 'stalk'].includes(creature.state)) { creature.state = 'wander'; creature.target = null; }
+    if (creature.state === 'search' && creature.search) { creature.search.spot.copy(P.spot); creature.search.phase = 'go'; creature.search.jog = P.jog; creature.search.t = 0; }
+    else creature.searchAt(P.spot, P.jog);
+  }
+  if (state.pianoMode && creature.root.visible && creature.state !== 'outside' && d < 1.25) {   // still playing when she gets there
+    state.pianoKill = true; closePiano(); catchPlayer('She pulled you off the piano stool.'); return;
+  }
+  // the clocks: 20:00 for the tune, then 7:00 for the lever
+  if (state.breach <= 0 && !c3.pulled) {
+    const F = state.c3flags;
+    if (state.devTimerHold) { /* dev menu: clock paused */ } else if (!c3.solved) state.c3time = Math.max(0, state.c3time - dt); else state.c3lever = Math.max(0, state.c3lever - dt);
+    const out = c3.solved ? state.c3lever <= 0 : state.c3time <= 0;
+    if (out && !F[c3.solved ? 'b' : 'a']) {
+      F[c3.solved ? 'b' : 'a'] = 1;
+      state.desperate = true; state.att = 100; state.lastNoiseZ = p.z; state.perceiveT = 0;
+      sfx.sting(); sfx.growl(0);
+      $('#objective').innerHTML = `OUT OF TIME — IT KNOWS WHERE YOU ARE<div class="small">${c3.solved ? 'The lever still works. Find it.' : 'The piano still plays. Finish the tune.'}</div>`;
+    }
+  }
+  // piano keys spring back
+  if (state.keyAnim) for (const k in state.keyAnim) {
+    state.keyAnim[k] -= dt;
+    const key = c3.pianoKeys[k]; if (key) key.rotation.z = state.keyAnim[k] > 0 ? -0.07 : 0;
+  }
+  haunt.update(dt);
+  updateMemory(dt, p);
+  // the lever: hums once the tune is done (quiet when she's near), handle trembles when you're right by it
+  const L = c3.leverSpot;
+  if (c3.solved && !c3.pulled && !state.cutscene && L) {
+    const dl = Math.hypot(p.x - L.pos.x, p.z - L.pos.z);
+    let lvl = d < 6 ? 0 : Math.pow(THREE.MathUtils.clamp(1 - dl / 9, 0, 1), 1.6) * 0.9;
+    if (state.humBoost) lvl = Math.max(lvl, state.humBoost);   // her note: she can hear it too
+    sfx.leverHum(lvl, panOf(L.pos));
+    c3.leverHandle.rotation.x = dl < 1.2 ? (Math.random() - 0.5) * 0.03 : 0;
+  } else if (!state.cutscene) sfx.leverHum(0);
+  if (state.leverAnim !== undefined && state.leverAnim < 1) { state.leverAnim = Math.min(1, state.leverAnim + dt * 3); c3.leverHandle.rotation.x = -1.4 * state.leverAnim; }
+  // the lights go red after the tune
+  if (c3.red > 0) {
+    for (const l of train.pool) l.color.setRGB(1, 0.66 - 0.55 * c3.red, 0.38 - 0.33 * c3.red);
+    for (const Lp of train.lamps) if (!Lp.wc) Lp.dim = 1 - 0.3 * c3.red;
+    if (!state.c3flags.faulty) { state.c3flags.faulty = 1; for (const Lp of train.lamps) if (!Lp.wc && Lp.mode === 'on' && Math.random() < 0.5) Lp.mode = 'faulty'; }
+    ambient.color.setRGB(0.16 + 0.34 * c3.red, 0.23 - 0.17 * c3.red, 0.29 - 0.21 * c3.red);
+  }
+  if (state.holding) updateHolding(dt, t); else if (haleBody && !state.cutscene) haleBody.update(dt);
+  c3.update(t, dt, d);
+  // running from her after the lever, through the lounge: the chandelier comes down behind you, between you and her
+  if (c3.pulled && !c3.drop && c3.chandRig && creature.state === 'hunt' && !state.cutscene) {
+    const zc = c3.chandPos.z, pz = camera.position.z, hz = creature.root.position.z;
+    const past = Math.abs(pz - zc) > 1.1 && Math.abs(pz - zc) < 4.5, behind = Math.sign(pz - zc) !== Math.sign(hz - zc) || Math.abs(hz - zc) < 1.2;
+    if (past && behind && Math.abs(hz - zc) < 4 && d > 2.2 && d < 10) chandelierDrop();
+  }
+  c3.updatePaintings(dt, camera, camera.getWorldDirection(_v));
+  // under the table: the longer she's in the Lounge, the likelier she looks (1% a second, then 2%, 3%...)
+  const T = c3.table;
+  if (state.under) {
+    const inLounge = creature.root.visible && creature.state !== 'outside' && Math.abs(creature.pos.z - T.z) < 7.5;
+    state.underT = inLounge ? state.underT + dt : 0;
+    if (!state.tableCheck && inLounge && ['wander', 'search', 'investigate', 'stalk'].includes(creature.state) && Math.random() < dt * TUNE.c3.tableRate * state.underT) {
+      startTableCheck();
+    }
+  }
+  // safety net: she only stands at a spot while something is using her there (a table check, a note, the booth, a cutscene)
+  if (['atSpot', 'toSpot'].includes(creature.state) && !state.tableCheck && !herNotes.active && !herNotes.watching && !state.cutscene) {
+    state.orphanT = (state.orphanT || 0) + dt;
+    if (state.orphanT > 1.5) { creature.state = 'wander'; creature.target = null; creature.pause = 0.5; state.orphanT = 0; }
+  } else state.orphanT = 0;
+  if (state.tableCheck?.wait > 0) {                                    // she's stopped, looking at the table: your moment to get out
+    const C = state.tableCheck;
+    if (creature.state === 'hunt' || creature.state === 'outside' || !state.under) state.tableCheck = null;
+    else {
+      creature.target = null; creature.pause = Math.max(creature.pause || 0, 0.2);
+      creature.look = 0.3; creature.lookYaw = Math.atan2(-(0 - creature.pos.x), -(T.z - creature.pos.z));
+      if ((C.wait -= dt) <= 0) { C.wait = 0; creature.sendTo(new THREE.Vector3(0, 0, T.z + C.e * (T.hz + 0.5)), false, { x: 0, z: T.z }); creature.pace = 0.75; }
+    }
+  } else if (state.tableCheck) {
+    if (creature.state === 'atSpot') {
+      if (state.under) catchPlayer('She looked under the table.');
+      else { creature.state = 'wander'; creature.pause = 1; state.tableCheck = null; }
+    } else if (creature.state !== 'toSpot') state.tableCheck = null;
+  }
+  // in a booth or behind the bar: she sometimes checks (2% a second in a booth, 1% elsewhere)
+  if (!state.under && !state.hiding && !state.desperate && state.sneaking && Math.abs(p.x) > 0.5 && creature.state === 'wander' && d < 5 &&
+      Math.random() < dt * (c3.coverAt(p) === 'booth' ? 0.02 : 0.01)) {
+    creature.target = new THREE.Vector3(Math.sign(p.x) * 0.95, 0, p.z); creature.pace = 0.9;
+  }
+  // behind her is no longer safe: walking around back there, she may bend over backwards and come for you
+  if (!state.under && !state.hiding && !state.desperate && moving && !state.sneaking && ['wander', 'search'].includes(creature.state) && d > 2.6 && d < 9) {
+    const f = creature.forward, tx = (p.x - creature.pos.x) / d, tz = (p.z - creature.pos.z) / d;
+    if (f.x * tx + f.z * tz < -0.5 && Math.random() < dt * 0.22) {
+      creature.notice(0.6); state.att = 100; sfx.sting();
+      state.lastNoiseZ = p.z; state.lastKnown = p.clone(); state.perceiveT = 0;
+    }
+  }
+}
+
+
+// ====================================================================== developer-only hooks (the dev menu)
+// Only src/engine/devmenu.js uses these, and it is only loaded by the local dev server. They drive the SAME carriage
+// code the normal run uses (buildWorld + resetGame), so nothing here is a second copy of a carriage.
+function devHooks() {
+  const stopCutscene = () => {
+    for (const cs of [cutscene, loopScene, flipScene, songScene, leverReveal, decoupleScene]) if (cs?.active) { cs.active = false; cs.end?.(); }
+    state.cutscene = false; document.body.classList.remove('cinema'); $('#cineFade').style.opacity = 0; sfx.leverHum?.(0);
+  };
+  const timer = () => {
+    if (level === 1) return state.obj ? null : { label: 'CARRIAGE 1', key: 'c1time', full: TUNE.c1.time };
+    if (level === 2) return c2.solved ? null : { label: 'CARRIAGE 2', key: 'c2time', full: TUNE.c2.time };
+    if (level === 3) return c3.pulled ? null : c3.solved ? { label: 'THE LEVER', key: 'c3lever', full: TUNE.c3.leverTime } : { label: 'THE TUNE', key: 'c3time', full: TUNE.c3.time };
+    return null;
+  };
+  const completeObjective = () => {
+    if (level === 1) { state.obj = 1; setPanelState(true); setExitDoor(true); $('#objective').innerHTML = 'OVERRIDE PULLED (dev)<div class="small">The door is green.</div>'; }
+    if (level === 2) {
+      Object.assign(c2.found, { log: true, note: true, diagram: true, notice: true }); c2.levelPos = [...c2.puzzle.ans]; c2.setLevers();
+      c2.solved = true; c2.setLamp(true); state.obj = 1; setExitDoor(true); tunnel.setRoute(2);
+      $('#objective').innerHTML = 'TRACK SWITCHED (dev)<div class="small">The door is green.</div>';
+    }
+    if (level === 3) {
+      Object.assign(c3.found, { note: true, case: true, box: true, book: true }); c3.flipped = true; c3.noteTaken = true; c3.haleNote.visible = false;
+      c3.hale.rotation.z = 0; if (haleBody) { haleBody.setPose(0, 0); haleBody.note.visible = false; haleBody.update(0); } c3.progress = 10; c3.solved = true; c3.red = 1; c3.pulled = true; c3.leverHandle.rotation.x = -1.4;
+      state.obj = 1; setExitDoor(true); c3Objective();
+    }
+  };
+  const herNear = () => {                                    // in your car, about 8 m ahead of you, walking away from you
+    const p = camera.position, dir = p.z > Z_MIN() + 10 ? -1 : 1;
+    creature.reset(THREE.MathUtils.clamp(p.z + dir * 8, Z_MIN() + 1, Z_MAX - 1)); creature.state = 'wander';
+    creature.yaw = dir < 0 ? Math.PI : 0; creature.root.rotation.y = creature.yaw;
+    creature.target = new THREE.Vector3(0, 0, THREE.MathUtils.clamp(creature.pos.z + dir * 6, Z_MIN() + 1, Z_MAX - 1));
+    state.att = 0;
+  };
+  const condition = cond => {
+    state.devCond = cond;
+    if (cond === 'normal') return;
+    state.breach = 0; train.setRearDoor(false);                           // no break-in: you start with the carriage to yourself
+    if (cond === 'explore') { creature.hold(60); state.devTimerHold = true; }
+    if (cond === 'objective') { creature.reset(Z_MIN() + 4); creature.state = 'wander'; completeObjective(); }
+    if (cond === 'creature') herNear();
+    if (level === 3 && cond !== 'objective') c3Objective();
+  };
+  async function jump(n, cond = 'normal') {
+    if (n < 1 || n > TUNE.run.playable) return false;
+    stopCutscene();
+    for (const e of document.querySelectorAll('.screen')) e.classList.add('hidden');
+    $('#loading').classList.add('hidden'); bootReady = false;
+    for (const id of ['#doc', '#notebook', '#relayUI', '#pianoUI', '#keys']) $(id).classList.add('hidden');
+    for (const id of ['#fade', '#scareFlash', '#redfilter']) { $(id).style.transition = 'none'; $(id).style.opacity = 0; }
+    $('#levelBanner').style.opacity = 0; $('#hud').style.visibility = ''; $('#hud').classList.remove('hidden');
+    setTimeout(() => { for (const id of ['#fade', '#scareFlash', '#redfilter']) $(id).style.transition = ''; }, 50);
+    endReadFreeze(); state.docOpen = false; state.panelMode = false; state.pianoMode = false; guideKind = null;
+    sfx.start();
+    // a proper loading screen, the same as between carriages: build it, prepare every shader, then let you in
+    state.playing = false;
+    loadEl('loadSub').textContent = 'dev'; loadEl('loadHint').classList.add('hidden');
+    loadEl('loadLogo').innerHTML = `CARRIAGE<br/><span>${n} / ${TUNE.run.carriages}</span>`;
+    setLoad(0.1, 'Loading the carriage…'); $('#loading').classList.remove('hidden');
+    try {
+      await buildWorld(n);
+      level = n;
+      state.devTimerHold = false;
+      resetGame(); placePanel();
+      setLoad(0.6, 'Preparing the cutscenes…');
+      if (n === 1) { await loadKit().catch(() => {}); loopScene.build(); await warmScene(loopScene.scene, loopScene.camera); }
+      if (n === 2) { await loadKit().catch(() => {}); cutscene.build(); await warmScene(cutscene.scene, cutscene.camera); }
+      if (n === 3) { leverReveal.build(); await warmScene(leverReveal.scene, leverReveal.camera); }
+      if (n >= 2 && sfx.recReady) await sfx.recReady;
+      setLoad(0.8, 'Preparing the carriage…'); await warmUp();
+      setLoad(1, 'Ready');
+    } finally { $('#loading').classList.add('hidden'); loadEl('loadSub').textContent = ''; }
+    state.playing = true; state.paused = false; state.over = false; state.dying = false;
+    condition(cond);
+    musicUntil = 0;
+    say(controlsHint());
+    if (cond === 'normal') {                                   // exactly as a player gets it: the carriage's instructions first, paused until you're ready
+      state.paused = true; document.exitPointerLock?.();
+      if (n === 1) {
+        $('#howto').classList.remove('hidden');
+        const next = $('#howtoNext').onclick;
+        $('#howtoNext').onclick = () => { $('#howto').classList.add('hidden'); $('#howtoNext').onclick = next; state.paused = false; try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch { /* click to grab */ } };
+      } else { setBriefing(n); $('#c2intro').classList.remove('hidden'); }
+      return true;
+    }
+    try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch { /* click the game to grab the mouse */ }
+    return true;
+  }
+  return {
+    carriages: TUNE.run.carriages, playable: TUNE.run.playable,
+    level: () => level, playing: () => state.playing && !state.over, condition: () => state.devCond || 'normal',
+    ready: () => { try { return bootReady || $('#loading').classList.contains('hidden'); } catch { return false; } },
+    jump, reset: () => jump(level, state.devCond || 'normal'),
+    pause: on => { state.paused = on; if (on) { document.exitPointerLock?.(); for (const k in keys) keys[k] = false; } else if (state.playing) { try { renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); } catch { /* click to grab */ } } },
+    timer: () => { const T = timer(); return T && { label: T.label, secs: state[T.key], full: T.full, held: !!state.devTimerHold }; },
+    setTimer: secs => { const T = timer(); if (T) state[T.key] = Math.max(0, Math.min(T.full * 2, secs)); },
+    holdTimer: on => { state.devTimerHold = on; },
+    completeObjective,
+    creature: {
+      hunt: () => { if (creature.state === 'outside') herNear(); state.att = 100; state.lastKnown = camera.position.clone(); state.lastNoiseZ = camera.position.z; state.perceiveT = 0; creature.notice(0.4); },
+      calm: () => { state.att = 0; state.desperate = false; creature.setMode('wander'); if (creature.state !== 'outside') { creature.state = 'wander'; creature.target = null; } },
+      near: herNear,
+      away: () => { creature.hold(60); state.att = 0; },
+      freeze: on => { state.devFreeze = on; },
+      ghost: on => { state.devGhost = on; },
+      info: () => `${creature.state}${state.devFreeze ? ' (frozen)' : ''} · ${creature.state === 'outside' ? 'not aboard' : creatureDist().toFixed(1) + ' m away'} · attention ${Math.round(state.att)}`,
+    },
+  };
 }
 
 // -------------------------------------------------------------------- loop
@@ -1547,13 +2769,15 @@ function loop() {
   watchPerformance(raw);
   const t = clock.elapsedTime;
   pollPad(dt);
-  if (state.playing && !state.over && !state.paused && !state.cutscene) { tick(dt, t); hud(t); }
+  // (time only stays stopped while Hale's pages are actually on screen: anything else that closes them, or a death, ends it)
+  if (state.readFreeze && (!state.docOpen || $('#doc').classList.contains('hidden') || state.dying || state.over || !state.playing)) endReadFreeze();
+  if (state.playing && !state.over && !state.paused && !state.cutscene && !state.readFreeze) { tick(dt, t); hud(t); }
   else if (state.over && state.dying) creature.update(dt, {});
   updateCutscene(dt, raw);
   train.update(t, dt, camera.position, creature.root.visible ? creature.pos : null);
   if (state.breach > 0 && train.rearLeaf) train.rearLeaf.updateMatrixWorld();
   tunnel.update(dt);
-  redLight.intensity = 5 + Math.sin(t * 2.1) * 0.6;
+  redLight.intensity = redHidden ? 0 : 5 + Math.sin(t * 2.1) * 0.6;   // (dimmed, never hidden: see flashOn)
   panelGlow.intensity = level !== 1 ? 0 : state.obj ? 0.5 : 0.09 + 0.03 * Math.sin(t * 3);   // only a faint red glow
   // nothing is drawn behind a loading screen (weak devices load faster); the device check draws on its own
   if (loadingEl.classList.contains('hidden')) renderer.render(activeCs.active ? activeCs.scene : scene, activeCs.active ? activeCs.camera : camera);
@@ -1613,13 +2837,18 @@ async function bootChecks() {
     }
   } else applyQuality(0);
   setLoad(0.9, 'Getting ready…');
-  if (left() > 300) await warmUp(Math.min(900, left()));
+  await warmUp();                                                     // as long as it takes
+  if (level === 1) {                                                  // carriage 1's cutscene too, before you can play
+    setLoad(0.95, 'Preparing the cutscenes…');
+    await loadKit().catch(() => {}); loopScene.build(); if (loopScene.scene) await warmScene(loopScene.scene, loopScene.camera);
+  }
   await Promise.race([musicReady, wait(Math.max(0, left()))]);
   setLoad(1, ['Ready · performance mode', 'Ready · balanced graphics', 'Ready'][quality]);
   bootReady = true;
   loadEl('loadHint').classList.remove('hidden');
   setTimeout(() => loadKit(), 600);                                   // the cutscene models, long before the lever
   setTimeout(() => c2Promise || loadC2().catch(() => {}), 1500);    // fetch carriage 2 quietly in the background
+  setInterval(() => { if (level >= 2 && !c3Promise) loadC3().catch(() => {}); }, 5000);   // and carriage 3 once you're in carriage 2
 }
 function finishBoot() {
   if (!bootReady) return;
@@ -1638,4 +2867,5 @@ addEventListener('resize', () => {
 // testing hook: run the simulation forward without rendering
 const advance = (secs, dt = 1 / 30) => { let t = clock.elapsedTime; for (let i = 0; i < secs / dt; i++) { t += dt; if (!state.over) { tick(dt, t); } else if (state.dying) creature.update(dt, {}); train.update(t, dt, camera.position, creature.pos); } hud(t); };
 
-window.__game = { cutscene, loopScene, loadKit, pullLever, openSearch, keys, c2, buildWorld, pullRelay, nextCarriage, getLevel: () => level, setLevel: n => { level = n; }, resetGame, interact, advance, startTransition, placePanel, panelSpot: () => panelSpot, scene, camera, train, state, assets, renderer, creature, TUNE, catchPlayer, enterWashroom, panel: () => panelModel };
+// (only on this computer's dev server: on the public site nobody gets a console handle on the game)
+if (['localhost', '127.0.0.1', '[::1]', '::1'].includes(location.hostname)) window.__game = { liftScene, haunt, alfred, c3Objective, herMemory, get haleBody() { return haleBody; }, cineStep: (secs, dt = 1 / 30) => { for (let i = 0; i < secs / dt; i++) updateCutscene(dt, dt); }, c3, flipScene, songScene, leverReveal, decoupleScene, enterTable, leaveTable, openPiano, playKey, pullC3Lever, playDecouple, toggleJournal, cutscene, loopScene, loadKit, pullLever, openSearch, keys, c2, buildWorld, pullRelay, nextCarriage, getLevel: () => level, setLevel: n => { level = n; }, resetGame, interact, advance, startTransition, placePanel, panelSpot: () => panelSpot, scene, camera, train, state, assets, renderer, creature, TUNE, catchPlayer, enterWashroom, leaveWashroom, herNotes, warmUp, interact2: () => interact(), panel: () => panelModel };

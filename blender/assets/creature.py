@@ -139,7 +139,7 @@ def seg_dist(p, a, b):
 
 def build_mesh(arm):
     body = Body()
-    DRESS, SKIN, GLOVE, THREAD, METAL, INK, HAIR, VOID = 0, 1, 2, 3, 4, 5, 6, 7
+    DRESS, SKIN, GLOVE, THREAD, METAL, INK, HAIR, VOID, SBLOOD, STEETH, SGRIN = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
     rnd = random.Random(7)
     FRONT = 1.5 * math.pi                         # lathe angle that faces -Y (the face)
 
@@ -245,6 +245,39 @@ def build_mesh(arm):
         mid, _ = surf(a, hz(2.165), 0.003)
         bot, _ = surf(a - 0.02, hz(2.165) - 0.013, 0.0015)
         body.tube([top, mid, bot], [.0024, .0028, .0024], ('head',), THREAD, seg=5)
+
+    # --- the scare face (hidden; the game shows it for one jump scare): blood running from both sockets,
+    #     and a wide grin torn through the stitches, full of small teeth
+    for s, dc in ((1, .37), (-1, .39)):
+        rs = random.Random(70 + s)
+        for k in range(3):
+            pts, rad = [], []
+            a0 = FRONT + s * (dc + rs.uniform(-0.1, 0.1))
+            z0 = 2.272 + rs.uniform(-0.006, 0.006)
+            n = 10
+            for i in range(n):
+                t = i / (n - 1)
+                a = a0 + s * 0.025 * math.sin(t * 5 + k) + rs.uniform(-0.01, 0.01)
+                z = z0 - t * (0.17 + 0.08 * k + rs.uniform(0, 0.04))
+                q, _ = surf(a, hz(z), 0.0028)
+                pts.append(q); rad.append((0.0055 - 0.003 * t) * (1.0 if k == 0 else 0.75))
+            body.tube(pts, rad, ('head',), SBLOOD, seg=6, squash=1.8)
+            body.tube([pts[-1] + Vector((0, 0, .004)), pts[-1], pts[-1] - Vector((0, 0, .006))], [rad[-1], rad[-1] * 1.6, .0008], ('head',), SBLOOD, seg=6)   # the drop at the end
+        q, _ = surf(FRONT + s * dc, hz(2.285), 0.0035)
+        body.tube([q + Vector((0, 0, .01)), q, q - Vector((0, 0, .01))], [.012, .016, .01], ('head',), SBLOOD, seg=8, squash=2.5)   # pooled in the socket
+    gpts, grad = [], []
+    for i in range(15):
+        d = -0.56 + i * (1.12 / 14)
+        q, _ = surf(FRONT + d, hz(2.17 + 0.1 * (d / 0.56) ** 2), 0.0035)
+        gpts.append(q); grad.append(0.004 + 0.007 * (1 - abs(d) / 0.56))
+    body.tube(gpts, grad, ('head',), SGRIN, seg=8, squash=2.4)
+    for i in range(1, 14):
+        d = -0.56 + i * (1.12 / 14)
+        zc = 2.17 + 0.1 * (d / 0.56) ** 2
+        for side in (1, -1):
+            q, _ = surf(FRONT + d, hz(zc + side * 0.006), 0.0055)
+            tip, _ = surf(FRONT + d, hz(zc - side * 0.002), 0.0055)
+            body.tube([q, tip], [0.0024, 0.0006], ('head',), STEETH, seg=5)
 
     # long, wet black hair from the back of the skull, hanging past the shoulders
     for i in range(54):
@@ -364,7 +397,10 @@ def build_mesh(arm):
               C.pbr('MournerSteel', base=(0.55, 0.55, 0.56), rough=0.28, metal=1.0),
               C.pbr('MournerInk', base=(0.004, 0.004, 0.005), rough=0.08),
               C.pbr('MournerHair', base=(0.012, 0.01, 0.01), rough=0.32),
-              C.pbr('MournerVoid', base=(0.0, 0.0, 0.0), rough=1.0)):
+              C.pbr('MournerVoid', base=(0.0, 0.0, 0.0), rough=1.0),
+              C.pbr('MournerScareBlood', base=(0.32, 0.0, 0.01), rough=0.1),
+              C.pbr('MournerScareTeeth', base=(0.78, 0.72, 0.6), rough=0.4),
+              C.pbr('MournerScareGrin', base=(0.03, 0.0, 0.0), rough=0.3)):
         me.materials.append(m)
     obj = C.link(bpy.data.objects.new('MournerBody', me))
     obj['tags'] = ['creature']
@@ -583,8 +619,59 @@ def clip_crawl(f, n=18):
     return r, (0, 0, -0.40 + 0.06 * math.cos(2 * p))
 
 
+def clip_bridge(f, n=20):
+    """Bent over backwards: belly up, head hanging upside down and looking the way she crawls (+Y,
+    the way her BACK faces when she stands), scuttling backwards on hands and feet."""
+    p = 2 * math.pi * f / n
+    a, b = math.sin(p), math.sin(p + math.pi)
+    r = {'hips': (-62 + 3 * math.sin(2 * p), 4 * a, 0),
+         'spine': (-46 + 4 * math.sin(p + 0.6), 0, 4 * a),
+         'chest': (-38 + 4 * math.sin(p + 1.2), 0, -4 * a),
+         'neck': (-26, 0, 0), 'head': (-40 + 5 * math.sin(2 * p + 0.4), 10 * math.sin(p * 0.5), 6 * b)}
+    for side, s, ph in (('L', 1, 0.0), ('R', -1, math.pi)):
+        c = math.sin(p + ph)                          # +1: limb reaching forward (+Y), -1: pushed back
+        up = max(0.0, math.cos(p + ph))               # lifted while it swings
+        r[f'shoulder.{side}'] = (0, 0, 0)
+        r[f'upperarm.{side}'] = (160 - 22 * c, -10 * s, -18 * s)
+        r[f'forearm.{side}'] = (6 + 30 * up, 0, 0)
+        r[f'hand.{side}'] = (-70, 0, 0)
+        # the opposite leg moves with this arm (a diagonal gait)
+        d = math.sin(p + ph + math.pi)
+        lift = max(0.0, math.cos(p + ph + math.pi))
+        r[f'thigh.{side}'] = (32 - 16 * d, 0, -8 * s)
+        r[f'shin.{side}'] = (40 + 10 * d + 26 * lift, 0, 0)
+        r[f'foot.{side}'] = (-12, 0, 0)
+    return r, (0, 0.02 + 0.02 * a, -0.40 + 0.02 * math.cos(2 * p))
+
+
+
+def clip_sit(f, n=24):
+    """Sitting at the piano: hips down on the stool, knees forward, leaning in, both hands on the keys, fingers picking at them."""
+    p = f / n * 2 * math.pi
+    r = {'spine': (14, 0, 0), 'chest': (8, 0, 0), 'neck': (6, 0, 0), 'head': (16 + 2 * math.sin(p), 0, 0)}
+    for side, s in (('L', 1), ('R', -1)):
+        bob = 9 * max(0.0, math.sin(p * 2 + (0 if s > 0 else 1.7)))
+        r[f'shoulder.{side}'] = (0, 0, 4 * s)
+        r[f'upperarm.{side}'] = (-38, 0, 14 * s)
+        r[f'forearm.{side}'] = (-52, 0, 0)
+        r[f'hand.{side}'] = (14 - bob, 0, 0)
+        r[f'thigh.{side}'] = (-86, 0, -6 * s)
+        r[f'shin.{side}'] = (84, 0, 0)
+        r[f'foot.{side}'] = (-4, 0, 0)
+    return r, (0, 0, -0.46)
+
+
+def clip_sitturn(f, n=16):
+    """Still sitting, she stops: the head cracks round, much too far, to look behind her (at you)."""
+    k = min(1.0, f / 10)
+    jit = (4 if f % 3 == 0 else -3) * (1 - k * 0.5)
+    r, hips = clip_sit(0)
+    r.update({'neck': (4, 0, 70 * k + jit * 0.5), 'head': (8, 6 * k, 105 * k * k + jit)})
+    return r, hips
+
+
 CLIPS = [('Idle', clip_idle, 96, 2), ('Notice', clip_notice, 24, 1), ('Walk', clip_walk, 48, 1), ('Run', clip_run, 16, 1), ('Rattle', clip_rattle, 30, 1),
-         ('Scare', clip_scare, 12, 1), ('Loom', clip_loom, 12, 1), ('Twist', clip_twist, 30, 1), ('Crawl', clip_crawl, 18, 1)]
+         ('Scare', clip_scare, 12, 1), ('Loom', clip_loom, 12, 1), ('Twist', clip_twist, 30, 1), ('Crawl', clip_crawl, 18, 1), ('Bridge', clip_bridge, 20, 1), ('Sit', clip_sit, 24, 1), ('SitTurn', clip_sitturn, 16, 1)]
 
 
 def animate(arm):
@@ -610,7 +697,7 @@ def build():
     arm = make_armature()
     build_mesh(arm)
     animate(arm)
-    return dict(meta={'height': 2.43, 'clips': [c[0] for c in CLIPS], 'walkSpeed': 1.1, 'runSpeed': 3.4, 'crawlSpeed': 3.6})
+    return dict(meta={'height': 2.43, 'clips': [c[0] for c in CLIPS], 'walkSpeed': 1.1, 'runSpeed': 3.4, 'crawlSpeed': 3.6, 'bridgeSpeed': 1.6})
 
 
 def preview():

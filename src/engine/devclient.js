@@ -1,11 +1,12 @@
 // Development-mode link to tools/server.mjs. Does nothing when the game is served
 // any other way (stable server, plain http.server, a website host...).
-export function startDevClient({ assets }) {
+export function startDevClient({ assets, onDev }) {
   fetch('__dev/status', { cache: 'no-store' })
     .then(r => (r.ok ? r.json() : null))
     .then(status => {
       if (!status || status.mode !== 'dev') return;
       badge();
+      onDev?.();
       const es = new EventSource('__dev/events');
       es.onmessage = async e => {
         const m = JSON.parse(e.data);

@@ -1,0 +1,10 @@
+hale_src.blend — Charles Hale (carriage 3)
+Made from "Secret Agent" by Jonas Dichelle, Blend Swap #19271
+https://blendswap.com/blend/19271 — Creative Commons Attribution (CC BY).
+Changes: rig reduced to its deform bones, particle hair replaced by a mesh hair cap, simplified and
+recoloured materials, resized to 1.80 m, posed for the game (blender/assets/hale.py).
+convert_hale.py is the one-off script that made hale_src.blend from the original agent.blend.
+
+hands_src.blend — your hands (fp_hands.glb)
+"Human Hands with armature", Blend Swap #92895, Creative Commons Zero (CC0 1.0): no attribution needed.
+Only the hand objects and their armatures were kept (the scene's HDRI images were removed).

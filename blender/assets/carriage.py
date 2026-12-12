@@ -60,7 +60,21 @@ def materials():
     m = {}
     m['wood'] = C.pbr('Mahogany', 'wood', tile=1.4, seed=1, dark='#26120a', mid='#4a2414', light='#74401f')
     m['trim'] = C.pbr('MahoganyTrim', 'wood', tile=0.7, seed=7, dark='#140805', mid='#2c130a', light='#4a2412')
-    if THEME == 'emerald':
+    if THEME == 'lavender':                      # carriage 3, the lounge: pale lavender velvet, ivory, brass
+        m['velvet'] = C.pbr('LavenderVelvet', 'velvet', tile=0.5, sheen=0.45, sheen_tint=(0.85, 0.78, 1.0),
+                            tone='#9d8bb8', worn='#bcaed2', damask=0.7)
+        m['curtain'] = C.pbr('LavenderCurtain', 'velvet', tile=0.35, sheen=0.35, sheen_tint=(0.8, 0.72, 0.95),
+                             tone='#7e6c9c', worn='#a393bf', damask=0.5, seed=12)
+        m['lantern'] = C.pbr('WallLanternGlass', base=C.srgb('#f2d29a'), rough=0.3,
+                             emission=(1.0, 0.72, 0.45), emission_strength=5.0)
+        m['poster'] = C.pbr('PosterPaper', base=C.srgb('#8d8064'), rough=0.85)
+        m['marble'] = C.pbr('WcMarble', base=C.srgb('#d9d3d8'), rough=0.18)
+        m['marbleDark'] = C.pbr('WcMarbleDark', base=C.srgb('#1d1a20'), rough=0.2)
+        m['towel'] = C.pbr('WcTowel', 'linen', tile=0.2)
+        m['flower'] = C.pbr('WcFlower', base=C.srgb('#8a5aa8'), rough=0.6)
+        m['leaf'] = C.pbr('WcLeaf', base=C.srgb('#2d4a2a'), rough=0.6)
+        m['bulb'] = C.pbr('WcBulb', base=C.srgb('#f6dcae'), rough=0.3, emission=(1.0, 0.78, 0.5), emission_strength=4.0)
+    elif THEME == 'emerald':
         m['velvet'] = C.pbr('EmeraldVelvet', 'velvet', tile=0.5, sheen=0.4, sheen_tint=(0.35, 0.7, 0.5),
                             tone='#123a2b', worn='#2f5546', damask=1.0)
         m['curtain'] = C.pbr('EmeraldCurtain', 'velvet', tile=0.35, sheen=0.3, sheen_tint=(0.3, 0.6, 0.45),
@@ -73,7 +87,10 @@ def materials():
     m['brass'] = C.pbr('AgedBrass', 'brass', tile=0.4)
     m['iron'] = C.pbr('PaintedIron', 'iron', tile=0.8)
     m['floor'] = C.pbr('FloorPlanks', 'floor', tile=1.6)
-    if THEME == 'emerald':
+    if THEME == 'lavender':
+        m['carpet'] = C.pbr('LavenderRunner', 'carpet', keep_uv=True, tone='#6e5d8a', border='#c9a85a',
+                            band='#4a3d60', motifc='#9c8cb8')
+    elif THEME == 'emerald':
         m['carpet'] = C.pbr('EmeraldRunner', 'carpet', keep_uv=True, tone='#0f2e22', border='#9a7a3e',
                             band='#081a12', motifc='#2c5a43')
     else:
@@ -174,7 +191,7 @@ def left_wall_bay(M, yb):
     objs.append(C.rbox('wfield', (0.014, 1.38, 0.40), (-W + 0.006, yb, 0.47), M['wood'], bevel=0.005, segs=2))
     # coat hook on the pillar between windows
     hy = yb + PITCH / 2
-    if THEME == 'emerald':
+    if THEME in ('emerald', 'lavender'):
         objs += curtains(M, yb)
         if hy < BULK - 0.3:
             objs += wall_lantern(M, hy)
@@ -494,12 +511,69 @@ def washroom(M):
     o.append(C.tube('wc_basinleg', (bx, by, 0), (bx, by, 0.76), 0.05, M['porcelain'], segs=14))
     o.append(C.tube('wc_tap', (-W + 0.03, by, 0.98), (bx + 0.05, by, 0.98), 0.012, M['brass'], segs=8))
     o.append(C.tube('wc_spout', (bx + 0.05, by, 0.98), (bx + 0.07, by, 0.92), 0.01, M['brass'], segs=8))
-    o.append(C.rbox('wc_mframe', (0.48, 0.02, 0.6), (-0.95, y0 + 0.06, 1.45), M['brass'], bevel=0.008, segs=2))
-    o.append(C.rbox('wc_mirror', (0.42, 0.012, 0.54), (-0.95, y0 + 0.07, 1.45), M['mirror']))
+    if THEME == 'lavender':
+        o += lux_washroom(M, y0, y1, xf, H, tx, ty, bx, by)
+    else:
+        o.append(C.rbox('wc_mframe', (0.48, 0.02, 0.6), (-0.95, y0 + 0.06, 1.45), M['brass'], bevel=0.008, segs=2))
+        o.append(C.rbox('wc_mirror', (0.42, 0.012, 0.54), (-0.95, y0 + 0.07, 1.45), M['mirror']))
     C.marker('COL_wc_A', ((xf - W) / 2 + 0.03, yc, 1.0), half=((W + xf) / 2 + 0.03, hl, 1.0))
     C.marker('WC_A_DOOR', (xf + 0.32, dc, 1.0), props={'kind': 'washroom_door', 'hinge': [xf, dc + dw / 2]})
     C.marker('SPAWN_PANEL_WC_A', (-0.72, y0 + 0.06, 0.42), rot=(0, 0, math.pi), props={'kind': 'panel_spot', 'washroom': 1})
     C.marker('WC_A_INSIDE', (-0.95, 5.55, 0), rot=(0, 0, -math.pi / 2), props={'kind': 'washroom_inside'})
+    return o
+
+
+def lux_washroom(M, y0, y1, xf, H, tx, ty, bx, by):
+    """Carriage 3's washrooms: the same little room, done up like the lounge: marble below a brass dado rail,
+    lavender damask above, the usual washroom floor, a marble vanity, a gilt oval mirror with lamps either side,
+    a towel ring, a vase of flowers."""
+    o = []
+    x0, x1 = -W, xf                                     # inside: outer wall .. door wall
+    xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
+    lx, ly = x1 - x0, y1 - y0
+    # walls: outer wall, the bulkhead end, the partition end (marble low, damask high, brass rail between)
+    for name, size, loc in (('wcl_out', (0.012, ly - 0.06, 1.0), (x0 + 0.008, ym, 0.5)),
+                            ('wcl_end', (lx - 0.06, 0.012, 1.0), (xm, y1 - 0.008, 0.5)),
+                            ('wcl_part', (lx - 0.06, 0.012, 1.0), (xm, y0 + 0.058, 0.5))):
+        o.append(C.rbox(name, size, loc, M['marble'], bevel=0.003))
+        big = (size[0], size[1], H - 1.06)
+        o.append(C.rbox(name + 'p', big, (loc[0], loc[1], 1.06 + (H - 1.06) / 2), M['curtain']))
+        rail = (max(size[0], 0.03), max(size[1], 0.03), 0.035)
+        o.append(C.rbox(name + 'r', rail, (loc[0], loc[1], 1.03), M['brass'], bevel=0.008, segs=2))
+        o.append(C.rbox(name + 'k', (max(size[0], 0.025), max(size[1], 0.025), 0.08), (loc[0], loc[1], 0.04), M['marbleDark'], bevel=0.004))
+    # (the floor stays the carriage's own washroom floor)
+    # marble vanity on brass legs around the basin
+    o.append(C.rbox('wcl_vanity', (0.5, 0.46, 0.05), (bx + 0.03, by, 0.79), M['marble'], bevel=0.01, segs=2))
+    o.append(C.rbox('wcl_vanityedge', (0.52, 0.48, 0.015), (bx + 0.03, by, 0.76), M['brass'], bevel=0.004))
+    for sy in (-1, 1):
+        o.append(C.tube('wcl_leg', (bx + 0.24, by + sy * 0.2, 0.0), (bx + 0.24, by + sy * 0.2, 0.76), 0.014, M['brass'], segs=10))
+    o.append(C.tube('wcl_vase', (bx - 0.12, by + 0.16, 0.815), (bx - 0.12, by + 0.16, 0.95), 0.03, M['glass'], segs=12))
+    for k in range(5):
+        a = k * 1.25
+        o.append(C.tube('wcl_stem', (bx - 0.12, by + 0.16, 0.9), (bx - 0.12 + 0.05 * math.cos(a), by + 0.16 + 0.05 * math.sin(a), 1.08), 0.003, M['leaf'], segs=4))
+        o.append(C.sphere('wcl_bloom', (bx - 0.12 + 0.05 * math.cos(a), by + 0.16 + 0.05 * math.sin(a), 1.09), 0.022, M['flower'], segs=8, rings=6))
+    o.append(C.rbox('wcl_soap', (0.08, 0.06, 0.012), (bx + 0.18, by - 0.15, 0.822), M['brass'], bevel=0.004))
+    # gilt oval mirror, a little lamp either side of it
+    mz, my = 1.5, y0 + 0.07
+    o.append(C.shape('wcl_mframe', [(0.27 * math.cos(2 * math.pi * i / 32), mz + 0.34 * math.sin(2 * math.pi * i / 32)) for i in range(32)],
+                     [[(0.22 * math.cos(2 * math.pi * i / 32), mz + 0.29 * math.sin(2 * math.pi * i / 32)) for i in range(32)]],
+                     depth=0.03, bevel=0.01, mat=M['brass'], matrix=Matrix.Translation((-0.95, my, 0)) @ Matrix.Rotation(math.pi / 2, 4, 'X')))
+    o.append(C.shape('wcl_mirror', [(0.225 * math.cos(2 * math.pi * i / 32), mz + 0.295 * math.sin(2 * math.pi * i / 32)) for i in range(32)],
+                     depth=0.008, mat=M['mirror'], matrix=Matrix.Translation((-0.95, my + 0.006, 0)) @ Matrix.Rotation(math.pi / 2, 4, 'X')))
+    o.append(C.sphere('wcl_crest', (-0.95, my + 0.02, mz + 0.37), 0.035, M['brass'], scale=(1.4, 0.5, 1), segs=12, rings=6))
+    for sx in (-1, 1):
+        lx2 = -0.95 + sx * 0.36
+        o.append(C.rbox('wcl_sconce', (0.05, 0.012, 0.09), (lx2, my + 0.006, mz + 0.05), M['brass'], bevel=0.004))
+        o.append(C.tube('wcl_sconcearm', (lx2, my + 0.01, mz + 0.05), (lx2, my + 0.09, mz + 0.1), 0.006, M['brass'], segs=8))
+        o.append(C.sphere('wcl_bulb', (lx2, my + 0.09, mz + 0.14), 0.032, M['bulb'], scale=(1, 1, 1.3), segs=12, rings=8))
+    # towel ring with a folded lavender towel, by the door
+    rx, ry = x1 - 0.03, y1 - 0.25
+    o.append(C.tube('wcl_ringplate', (rx, ry, 1.2), (rx - 0.012, ry, 1.2), 0.025, M['brass'], segs=12))
+    o.append(C.tube('wcl_ring', (rx - 0.06, ry - 0.07, 1.1), (rx - 0.06, ry + 0.07, 1.1), 0.006, M['brass'], segs=8))
+    o.append(C.rbox('wcl_towel', (0.02, 0.16, 0.28), (rx - 0.06, ry, 0.95), M['velvet'], bevel=0.008, segs=2))
+    # the flush: brass instead of iron, a brass grab rail
+    o.append(C.rbox('wcl_cistern', (0.44, 0.2, 0.28), (tx, y1 - 0.1, 1.85), M['brass'], bevel=0.02, segs=2))
+    o.append(C.tube('wcl_grab', (x0 + 0.04, ty - 0.2, 0.8), (x0 + 0.04, ty + 0.2, 0.8), 0.012, M['brass'], segs=10))
     return o
 
 

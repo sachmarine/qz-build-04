@@ -123,11 +123,7 @@ export class Carriage2 {
       this.extraColliders.push({ minX: x0, maxX: x1, minZ: pz - 0.05, maxZ: pz + 0.05 });
       this.boardSpots.push({ car, pos: new THREE.Vector3(side * 0.925, 1.3, pz - dir * 0.03), rot: dir > 0 ? Math.PI : 0, nz: -dir, small: true });
     }
-    // suitcases on the luggage racks
-    for (const [car, k, side] of [[0, 2, -1], [0, 4, 1], [0, 5, -1], [1, 3, 1], [1, 5, 1], [2, 1, -1], [2, 4, 1]]) {
-      const s = put('Suitcase', car, k, side, 0.3);
-      this.addSearch('suitcase', car, k, side, -1.2, 0.3, 1.98, 'Suitcase on the rack');
-    }
+    // (no suitcases on the racks in this carriage: too many places to look)
     // wall boards: diagram (Records, front-right wall), relay (Signal room, front-right wall)
     const wall = (name, car, front, x, y) => {
       const src = kit.getObjectByName(name); if (!src) return null;
@@ -181,9 +177,19 @@ export class Carriage2 {
     }
   }
 
+  /** The top of the seat cushion at (x, z) (the cushions are padded: a fixed height sinks things into them). */
+  seatTop(x, z, skip) {
+    const rc = this._rc || (this._rc = new THREE.Raycaster());
+    rc.set(new THREE.Vector3(x, 0.8, z), new THREE.Vector3(0, -1, 0)); rc.far = 0.6;
+    this.group.updateMatrixWorld(true);
+    const hit = rc.intersectObject(this.group, true).find(h => { for (let q = h.object; q; q = q.parent) if (q === skip || (q.isSprite)) return false; return h.object.visible && h.object.isMesh; });
+    return hit ? Math.max(0.5, hit.point.y) : 0.56;
+  }
   addSearch(kind, car, k, side, x, dz, h, label) {
     const z = -15 * car - BAY(k) + dz;
-    this.searchables.push({ kind, label, pos: new THREE.Vector3(side > 0 ? -x : x, h, z), car, k, side, opened: false });
+    const booth = kind === 'seat' || kind === 'table';                 // a booth's seat and its table count together; a piece of furniture's drawers together
+    this.searchables.push({ kind, label, pos: new THREE.Vector3(side > 0 ? -x : x, h, z), car, k, side, opened: false, read: false,
+      group: `${car}:${k}:${side}:${booth ? 'booth' : 'piece'}`, groupName: booth ? 'this booth' : kind === 'shelf' ? 'this shelf' : 'these drawers' });
   }
 
   /** New puzzle + new clue placement. Call at the start of every attempt. */
@@ -206,7 +212,8 @@ export class Carriage2 {
       s.pos.set(s.side > 0 ? -along : along, 0.5, -15 * s.car - BAY(s.k) + dz);
       if (s.prop) {                                               // the thing on the seat goes with it, and changes what it is
         const v = r(3); s.prop.children.forEach((c, i) => (c.visible = i === v));
-        s.prop.position.set(s.pos.x, 0.532 + [0.003, 0.011, 0.004][v], s.pos.z - Math.sign(dz) * 0.03);
+        const px = s.pos.x, pz = s.pos.z - Math.sign(dz) * 0.03;
+        s.prop.position.set(px, this.seatTop(px, pz, s.prop) + [0.003, 0.011, 0.004][v], pz);   // on the cushion, not sunk into it
         s.prop.rotation.y = (Math.random() - 0.5) * 1.2;
       }
     }
@@ -224,7 +231,7 @@ export class Carriage2 {
       if (new Set([logAt.car, noteAt.car, spots[0].car, spots[1].car]).size >= 2 && logAt.car !== noteAt.car) break;
     }
     for (const s of this.searchables) {
-      s.opened = false;
+      s.opened = false; s.read = false;
       s.content = s === logAt ? 'log' : s === noteAt ? 'note' : JUNK[r(JUNK.length)];
     }
     for (const o of [this.notice?.board, this.notice?.face, this.boards.diagram, this.boards.diagramFace]) if (o) this.group.remove(o);
@@ -264,6 +271,10 @@ export class Carriage2 {
   missing() {
     const f = this.found;
     return [!f.log && 'the maintenance log (a drawer, a seat or a table)', !f.note && "Hale's note (a drawer, a seat or a table)", !f.diagram && 'the railway diagram (on a wall)', !f.notice && 'the warning notice (on a wall)'].filter(Boolean);
+  }
+  missingShort() {
+    const f = this.found;
+    return [!f.log && 'the log', !f.note && "Hale's note", !f.diagram && 'the diagram', !f.notice && 'the notice'].filter(Boolean);
   }
   noticeText() {
     const { syms, f, dir, prev } = this.puzzle;
