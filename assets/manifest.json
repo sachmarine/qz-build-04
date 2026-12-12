@@ -19,10 +19,10 @@
     },
     "override_panel": {
       "file": "assets/models/override_panel.glb",
-      "version": "a263bf943d",
-      "builtAt": "2026-12-10 11:31:53",
+      "version": "f46969ae07",
+      "builtAt": "2026-12-11 21:18:23",
       "bytes": 219668,
-      "buildSeconds": 0.9,
+      "buildSeconds": 1.7,
       "meta": {
         "leverPivot": [
           0,
@@ -101,10 +101,10 @@
     },
     "switch_kit": {
       "file": "assets/models/switch_kit.glb",
-      "version": "96a64ab44e",
-      "builtAt": "2026-12-10 11:31:55",
+      "version": "9f4a5c8301",
+      "builtAt": "2026-12-11 21:18:27",
       "bytes": 984396,
-      "buildSeconds": 2.0,
+      "buildSeconds": 3.9,
       "meta": {},
       "triangles": 13364,
       "meshObjects": 16,
